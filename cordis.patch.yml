@@ -1,0 +1,8 @@
+- insert:
+    - id: workspace-sync
+      name: dsh-workspace-sync
+      config:
+        scanIntervalMs: 5000
+        fallbackToCentral: true
+        mirrorAttachments: true
+        remapWorkingDirectory: true

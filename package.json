@@ -1,0 +1,43 @@
+{
+  "name": "dsh-workspace-sync",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "Store native DSH session logs and referenced attachments inside synced workspace directories, with cross-machine workspace attachment and cwd remapping.",
+  "license": "MIT",
+  "author": "webber",
+  "main": "./index.js",
+  "exports": {
+    ".": "./index.js",
+    "./package.json": "./package.json",
+    "./cordis.patch.yml": "./cordis.patch.yml",
+    "./locale/*.json": "./locale/*.json",
+    "./icon": "./icon.svg"
+  },
+  "files": [
+    "index.js",
+    "lib",
+    "cordis.patch.yml",
+    "locale/*.json",
+    "docs",
+    "icon.svg",
+    "README.md"
+  ],
+  "engines": {
+    "dsh": "^0.4.0-rc.2",
+    "node": ">=22.15.0"
+  },
+  "keywords": [
+    "dsh",
+    "dsh-plugin",
+    "deepseek-harness",
+    "workspace",
+    "session",
+    "sync"
+  ],
+  "dsh": {
+    "bundle": {
+      "patch": "./cordis.patch.yml"
+    }
+  }
+}
