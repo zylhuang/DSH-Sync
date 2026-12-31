@@ -1,7 +1,6 @@
 {
   "meta": {
     "title": "Workspace sync",
-    "description": "Stores native session logs and referenced attachments inside synced workspaces, reconnects sessions on another computer, and remaps working directories for that machine.",
-    "detail": "docs/DETAIL.md"
+    "description": "Stores native session logs and referenced attachments inside synced workspaces, reconnects sessions on another computer, and remaps working directories for that machine. Works only in registered workspaces when every computer runs the same DSH and plugin versions without using DSH simultaneously."
   }
 }

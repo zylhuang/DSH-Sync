@@ -7,6 +7,9 @@
   "license": "MIT",
   "author": "webber",
   "main": "./index.js",
+  "scripts": {
+    "test": "node --test test/core.test.mjs test/remap.test.mjs test/integration.test.mjs"
+  },
   "exports": {
     ".": "./index.js",
     "./package.json": "./package.json",

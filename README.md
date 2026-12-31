@@ -52,7 +52,7 @@ C:\Users\webber\webber\我的资料库\DEV\DSH-Sync
 
 ## 限制
 
-只重映射工作区主目录及可对应的子目录；历史文本中的旧绝对路径不会改写。工作区归档/置顶等本地显示状态不跨机同步。旧集中历史不自动迁移。详细行为与架构见 [docs/DESIGN.md](docs/DESIGN.md)。
+只重映射工作区主目录及可对应的子目录；历史文本中的旧绝对路径不会改写。工作区归档/置顶等本地显示状态不跨机同步。旧集中历史不自动迁移。详细行为与架构见 [docs/DESIGN.md](docs/DESIGN.md)，本次测试覆盖与未验证项见 [docs/VERIFICATION.md](docs/VERIFICATION.md)。
 
 ## 开发与测试
 
