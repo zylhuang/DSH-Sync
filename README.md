@@ -5,7 +5,7 @@ DSH `0.4.0-rc.2` 的 Host-only 插件：把**原生会话日志**和**会话引�
 ## 功能
 
 - 新会话的官方 JSONL 日志写入 `<工作区>\.dsh\sessions`，不是导出文件或 Markdown 镜像。
-- 会话引用到的图片/文件附件镜像到 `<工作区>\.dsh\attachments\v1`；其他电脑按需回填本机缓存。
+- 会话的图片/文件附件从写入起就直接保存到该会话所属工作区的 `.dsh\attachments\v1`，不是先写用户目录再复制；其他电脑直接读取同一份工作区对象，不回填用户目录。
 - B 电脑自动发现同步来的会话，并挂接到 B 本机同名/对应的工作区。
 - B 电脑打开 A 的会话时，使用官方工作目录接口把有效 cwd 切换到 B 本机目录，不改会话头与历史。
 - 原有 `~/.dsh/sessions` 下的历史会话继续可读、可续写；工作区之外的会话仍走官方集中存储。
@@ -39,7 +39,7 @@ C:\Users\webber\webber\我的资料库\DEV\DSH-Sync
   config:
     scanIntervalMs: 5000       # 扫描同步日志并挂接新会话的间隔
     fallbackToCentral: true    # 工作区后端写失败时回退到官方集中存储
-    mirrorAttachments: true
+    routeAttachments: true     # 按会话所属工作区直接路由附件存储
     remapWorkingDirectory: true
 ```
 

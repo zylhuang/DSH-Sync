@@ -4,5 +4,5 @@
       config:
         scanIntervalMs: 5000
         fallbackToCentral: true
-        mirrorAttachments: true
+        routeAttachments: true
         remapWorkingDirectory: true

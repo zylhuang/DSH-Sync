@@ -1,14 +1,9 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { mkdtemp, readFile, writeFile, rm } from 'node:fs/promises'
-import { tmpdir } from 'node:os'
-import { join } from 'node:path'
 import {
   attachmentsRootForWorkspace,
   attachmentRelativePaths,
   classifyAttachmentRef,
-  collectAttachmentRefs,
-  copyFileAtomic,
   findWorkspaceForCwd,
   isPathInside,
   localDirectoryForMissingProject,
@@ -79,19 +74,9 @@ function fileRef(id = 'b'.repeat(64), name = 'report.pdf') {
   return { attachmentId: `sha256:${id}`, name, bytes: 456 }
 }
 
-test('attachment references are classified and deduplicated from message blocks', () => {
+test('attachment references are classified without accepting unsafe names', () => {
   const image = imageRef()
   const file = fileRef()
-  const event = {
-    content: [
-      { type: 'text', text: 'hello' },
-      { type: 'image', attachment: image },
-      { type: 'image', attachment: { ...image } },
-      { type: 'file', attachment: file },
-    ],
-  }
-  const found = collectAttachmentRefs(event)
-  assert.equal(found.length, 2)
   assert.equal(classifyAttachmentRef(image).type, 'image')
   assert.equal(classifyAttachmentRef(file).type, 'file')
   assert.equal(classifyAttachmentRef({ ...file, name: '../evil' }), undefined)
@@ -105,22 +90,4 @@ test('content-addressed paths use official attachment-local layout', () => {
     primary: ['files', 'bb', 'b'.repeat(64), 'report.pdf'],
     extra: [['file-objects', 'bb', 'b'.repeat(64)]],
   })
-})
-
-test('atomic copy preserves destination unless replacement is requested', async () => {
-  const dir = await mkdtemp(join(tmpdir(), 'dsh-sync-core-'))
-  try {
-    const source = join(dir, 'source.bin')
-    const destination = join(dir, 'nested', 'destination.bin')
-    await writeFile(source, 'first')
-    assert.equal(await copyFileAtomic(source, destination), true)
-    assert.equal(await readFile(destination, 'utf8'), 'first')
-    await writeFile(source, 'second')
-    assert.equal(await copyFileAtomic(source, destination), false)
-    assert.equal(await readFile(destination, 'utf8'), 'first')
-    assert.equal(await copyFileAtomic(source, destination, { replace: true }), true)
-    assert.equal(await readFile(destination, 'utf8'), 'second')
-  } finally {
-    await rm(dir, { recursive: true, force: true })
-  }
 })

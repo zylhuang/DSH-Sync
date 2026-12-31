@@ -12,6 +12,7 @@ export const inject = ['sessionPersistence', 'workspaceRegistry', 'workingDirect
 
 const JSONL_PACKAGE = '@deepseek-ai/dsh-session-persistence-jsonl'
 const SEAM_PACKAGE = '@deepseek-ai/dsh-session-persistence'
+const ATTACHMENTS_PACKAGE = '@deepseek-ai/dsh-attachment-local'
 
 function packageUrl(specifier) {
   const anchors = []
@@ -41,7 +42,7 @@ export async function apply(ctx, rawConfig = {}) {
   const config = {
     scanIntervalMs: 5000,
     fallbackToCentral: true,
-    mirrorAttachments: true,
+    routeAttachments: true,
     remapWorkingDirectory: true,
     ...(rawConfig && typeof rawConfig === 'object' ? rawConfig : {}),
   }
@@ -49,9 +50,11 @@ export async function apply(ctx, rawConfig = {}) {
   const log = createLog(ctx, dshHome)
   let seam
   let jsonl
+  let attachmentsLocal
   try {
     seam = await import(packageUrl(SEAM_PACKAGE))
     jsonl = await import(packageUrl(JSONL_PACKAGE))
+    attachmentsLocal = await import(packageUrl(ATTACHMENTS_PACKAGE))
   } catch (error) {
     log.error(`cannot load the official JSONL backend modules: ${error?.stack ?? error}`)
     return
@@ -64,7 +67,7 @@ export async function apply(ctx, rawConfig = {}) {
   }
 
   const router = new SyncRouter(ctx, { jsonl, seam, service, config, log })
-  const attachments = new AttachmentSync(ctx, { router, log, config })
+  const attachments = new AttachmentSync(ctx, { router, attachmentsLocal, log, config })
   let disposers = []
   let statusTimer
   let status = () => ({
@@ -89,9 +92,8 @@ export async function apply(ctx, rawConfig = {}) {
   })
   try {
     await router.install()
-    if (config.mirrorAttachments !== false) {
+    if (config.routeAttachments !== false) {
       attachments.install()
-      disposers.push(ctx.on('session/event', (session, event) => attachments.observeEvent(session, event)))
     }
     if (config.remapWorkingDirectory !== false) {
       disposers.push(installCwdRemap(ctx, { router, log }))

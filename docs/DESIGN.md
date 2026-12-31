@@ -43,16 +43,16 @@
 - 图片对象路径：`objects/<sha256 前两位>/<sha256>`。
 - 通用文件原始对象：`file-objects/<sha256 前两位>/<sha256>`；按显示名读取的别名路径：`files/<sha256 前两位>/<sha256>/<安全文件名>`。
 - 图片和文件均按内容寻址；引用只保存内容摘要和元数据，不保存机器路径。
-- 上传成功后、消息写入会话日志前，附件已经保存在本机集中附件库。浏览器上传和会话控制器最终都会以正常 `session/event` 把引用写进日志。
-- 附件请求缓存位于本机 `cache/attachments/...`，属于可重建派生数据。
+- 在原生组合中，上传成功后、消息写入会话日志前，附件会先保存到单例的集中附件库。这正是本插件需要改掉的写入点：项目会话的附件必须在第一次落盘时直接进入该工作区的附件库。
+- 图片请求用的缩放/转码版本是可重建缓存，位于本机 `cache/attachments/...`；它不是附件原始对象，不需要同步。
 
 ## 3. 架构
 
 插件名为 `dsh-workspace-sync`，Host-only bundle，包含以下模块：
 
-- `lib/core.js`：纯函数（路径匹配、cwd 映射、附件引用提取、路径推导、原子复制）。
+- `lib/core.js`：纯函数（路径匹配、cwd 映射、附件引用识别、官方内容寻址路径推导）。
 - `lib/router.js`：会话持久化路由层。保留原集中后端服务实例作为 central，按工作区挂载额外的官方 JSONL 后端实例。
-- `lib/attachments.js`：附件镜像与本机读取回退。
+- `lib/attachments.js`：附件原生存储路由。按工作区挂载独立的官方 LocalAttachmentStore 实例，写入前选择目标库，读取时直接定位所属库。
 - `lib/input.js`：模块装载、日志、状态文件等辅助。
 - `index.js`：Cordis 插件入口，等待所有依赖就绪后初始化并安装清理函数。
 
@@ -88,7 +88,7 @@ W/
 - `open(id, access, options)`：在已挂载后端中按 id 定位。读取/写入、fork 继承、恢复均走原后端真实 handle。
 - `stat(id, options)`：定位并返回原后端 snapshot。
 - `list(options)`：合并 central 与全部 workspace backend 的快照，同 id 时 workspace 快照优先。
-- `flush()`：扇出到 central 与全部 workspace backend，并等待已排队的附件镜像落盘。
+- `flush()`：扇出到 central 与全部 workspace backend。
 - `reserveDeletion(id)`：委托给拥有该会话的后端，删除后清掉 id 定位缓存。
 - `drainFlushed()`：扇出到所有后端，保持派生索引的刷新通知。
 - `capabilities()` 保持 official 结果（JSONL 支持删除）。
@@ -122,30 +122,35 @@ W/
 
 切换回原电脑时，同一逻辑反向运行：日志里上次写入的 B 路径在 A 上不存在，A 插件再切回 A 的本地目录。会话头永远不改，日志保持追加式历史；每跨机切换一次通常只多一条官方工作目录变更事件。
 
-### 3.5 附件镜像与读取
+### 3.5 附件原生存储位置切换
 
-写路径（发送附件的那台电脑）：
+附件不做镜像、不做工作区副本、不回填用户目录。每个工作区挂载一个独立的**官方 `LocalAttachmentStore` 实例**，其 `dshHome` 指向 `<W>/.dsh`，因此官方实现计算出的持久对象根就是 `<W>/.dsh/attachments/v1`：
 
-1. 浏览器上传仍先由官方附件服务保存到本机 `DSH_HOME/attachments/v1`，不阻断或改变官方上传 RPC。
-2. `session/event` 提交后扫描消息事件中的附件引用（图片/文件引用按 `attachmentId` 形状识别去重）。
-3. 根据会话 id 找到物理 workspace backend，将该引用对应的图片对象或文件对象/别名从本机集中附件库原子复制到工作区 `.dsh/attachments/v1` 的相对同构路径。
-4. 复制采用临时文件 + rename，已存在即跳过；按目标根与对象去重。镜像任务加入待办集合，`sessionPersistence.flush()` 会等待待办完成，降低刚发送就同步时漏附件的窗口。
-5. 官方集中附件库保留作本机暂存/缓存，不删除；跨机共享以工作区副本为准。
+- 图片对象：`<W>/.dsh/attachments/v1/objects/...`
+- 文件原始对象：`<W>/.dsh/attachments/v1/file-objects/...`
+- 文件按显示名读取的别名：`<W>/.dsh/attachments/v1/files/...`
 
-读路径（另一台电脑）：
+写入路径：
 
-1. 图片 `readImage` / `readImageRequest`、文件 `readFileStream` 先尝试官方集中库。
-2. 若本机集中库缺失，则按内容寻址路径在所有已挂载工作区的 `.dsh/attachments/v1` 中查找同一对象；找到后原子复制到本机集中库作为缓存，再委托官方实现做原有完整性校验与请求变换。
-3. `imageHostPath` / `fileHostPath` 同步方法在集中对象存在时返回原路径；否则返回已存在的工作区对象路径。
-4. 本机请求图片缓存仍写到本机 `DSH_HOME/cache/attachments`，不进同步目录。
+1. 插件在已激活的原 `ctx.attachments` 实例上覆盖四个原始写入方法：`saveImage`、`saveImages`、`saveFile`、`saveFileStream`。高层 `admitEncodedFile`、`admitPromptContent` 最终会调用这些原始方法，所以一并被路由。
+2. `fileUploads` 的三个上传入口（`upload`、`uploadStream`、`uploadImageStream`）自带 sessionId / Agent，插件在入口处把会话 ID 放入 `AsyncLocalStorage`。
+3. Agent 工具等直接调用附件服务的路径，通过 `agents.currentInitiator().id` 取得当前会话。
+4. 由会话 ID 找到它所属的物理 workspace backend；首次使用时挂载该工作区的官方附件实例，然后把这次保存**直接交给该实例**。字节只写一次，目标就是工作区附件库。
+5. 只有找不到会话或会话本身使用 central 历史存储时才使用原集中附件库；不会把同一附件另写一份到用户目录。
 
-这样附件原始字节在发送时即进入同步工作区；B 上无需生成镜像、单独同步附件或修改会话引用，官方 UI 的图片/文件读取路径保持原样。
+读取路径：
+
+1. `readImage`、`readImageRequest`（经覆盖后的 `readImage`）、`readFileStream` 按引用的 `attachmentId` 摘要和显示名，在所有已知工作区的附件根中定位对象；找到哪个工作区后，直接调用那个工作区官方实例的读取/校验实现。
+2. `imageHostPath` / `fileHostPath` 返回工作区中的真实对象路径；只有工作区不存在该对象时才回退原集中库，以兼容旧历史会话。
+3. 不把工作区对象复制或回填到 `DSH_HOME/attachments`。官方 `readImageRequest` 可能在本机 `DSH_HOME/cache/attachments` 生成模型请求用的缩略/转码缓存；那是可删除的派生缓存，不是附件库，也不参与同步。
+
+这样附件对象从产生时就只存在于同步工作区；B 上读取的是同一份工作区字节，由官方附件实现完成摘要、字节数和图片头校验。
 
 ## 4. 安全、恢复与限制
 
 - 只在官方持久化服务确认为 `SessionPersistence` + JSONL 实现时安装路由；类身份不符则不修改任何服务方法并记录错误。
 - 安装/卸载通过 own-property patch + delete 恢复；额外后端挂载在 root scope，避免热重载中断正在写的 handle。
-- 工作区日志/附件根不可写时：新会话可回退 central 并记警告，附件镜像失败会记录并在后续 flush 重试；不回滚会话内容。
+- 工作区日志/附件根不可写时：新会话可回退 central 并记警告；附件挂载/写入在工作区失败时，默认回退 central 并告警（`fallbackToCentral: false` 可改为直接报错）。
 - 旧集中会话不自动迁移。需要把旧会话同步到其他电脑时，应单独做离线迁移（本版本不执行）。
 - 不并发运行是使用前提；内容寻址附件相同字节无冲突，但同一个追加式会话日志不能由两台电脑同时写。
 - 相同 DSH 版本（0.4.0-rc.2）与相同插件版本部署在每台电脑；凭据、模型设置、插件配置、UI 缓存、投影缓存不随工作区同步。
@@ -153,13 +158,12 @@ W/
 - header 和工具历史文本中的旧绝对路径字符不会改写；它们只是历史内容。运行时有效目录由 `workingDirectory` projection 决定。
 - 仅重映射工作区主目录及可对应的子目录；工作区外的 Git worktree、外部绝对路径需自行保证两台电脑路径存在，或将 worktree 放在同步工作区内。
 - 工作区归档、置顶、显示顺序是本地登记状态，不跨机同步。
-- 依赖 DSH 0.4.0-rc.2 的官方服务接口与 JSONL 实现；声明 `engines.dsh: ^0.4.0-rc.2`，升级 DSH 后需重新验证。
+- 依赖 DSH 0.4.0-rc.2 的官方服务接口、JSONL 与 LocalAttachmentStore 实现；声明 `engines.dsh: ^0.4.0-rc.2`，升级 DSH 后需重新验证。
 
 ## 5. 验证计划
 
 1. `node:test` 纯函数测试：目录匹配、工作区归属、跨机 cwd 映射、附件引用扫描、摘要路径。
 2. 路由/文件测试：模拟两个不同绝对路径的“A 电脑/ B 电脑”工作区目录，使用官方 JSONL 格式复制会话；验证 B 能读到 A header、按 id 打开、继续追加、列表包含，且 B 本地 cwd 由映射得到。
-3. 附件测试：用官方附件库或同构对象写附件→镜像→删除 B 集中缓存→从工作区回填→官方读取/校验成功。
+3. 附件测试：通过官方附件库实例写入文件/图片/流，验证对象只出现在工作区且 `DSH_HOME/attachments` 不生成对象；在另一台模拟电脑的干净 DSH_HOME 下直接读取工作区对象并验证，确认读取后仍不生成任何集中附件副本。
 4. 安装到本机 desktop profile，用 `plugin_manager` 确认 `application: applied` 和 entry active；通过 `cordis_inspect`/状态文件确认各工作区 backend 挂载和会话挂接。
 5. 在本机创建测试会话与附件，确认新文件实际出现在 `Desktop/.dsh`（或测试工作区）；验证旧 central 会话仍可见。
-

@@ -18,7 +18,7 @@ const jsonl = skip ? undefined : await import(pathToFileURL(require.resolve('@de
 const seam = skip ? undefined : await import(pathToFileURL(require.resolve('@deepseek-ai/dsh-session-persistence')).href)
 const attachmentsLocal = skip ? undefined : await import(pathToFileURL(require.resolve('@deepseek-ai/dsh-attachment-local')).href)
 
-const logger = { info() {}, warn() {}, error() {} }
+const logger = { info() {}, warn(message) { console.error('TEST WARN', message) }, error(message) { console.error('TEST ERROR', message) } }
 const sleep = (ms) => new Promise(resolve => setTimeout(resolve, ms))
 
 async function makeContext() {
@@ -225,14 +225,13 @@ function attachmentRouter(workspace) {
   return {
     workspaces: [info],
     stores: new Map(),
-    pendingMirrors: undefined,
     async workspacePathForSession() {
       return workspace
     },
   }
 }
 
-test('referenced file and image attachments round-trip through the workspace store', { skip }, async () => {
+test('attachments are written directly to the workspace and never copied to DSH_HOME', { skip }, async () => {
   const base = await mkdtemp(join(tmpdir(), 'dsh-sync-attachments-'))
   const work = join(base, 'SyncedProject')
   const homeA = join(base, 'homeA')
@@ -243,29 +242,82 @@ test('referenced file and image attachments round-trip through the workspace sto
   try {
     ctxA = await makeContext()
     const attA = await mountAttachmentStore(ctxA, homeA)
+    class FakeFileUploads extends cordis.Service {
+      static inject = ['attachments']
+      constructor(ctx) {
+        super(ctx, 'fileUploads')
+      }
+      async upload(agent, request) {
+        return { file: await this.ctx.attachments.admitEncodedFile({ data: request.data, name: request.name }) }
+      }
+      async uploadStream(request) {
+        return { file: await this.ctx.attachments.saveFileStream({ data: request.data, name: request.name }) }
+      }
+      async uploadImageStream(request) {
+        const chunks = []
+        for await (const chunk of request.data) chunks.push(Buffer.from(chunk))
+        const images = await this.ctx.attachments.saveImages([{
+          data: Buffer.concat(chunks), mediaType: request.mediaType, name: request.name,
+        }])
+        return { image: images[0] }
+      }
+    }
+    await ctxA.plugin(FakeFileUploads).await()
     const routerA = attachmentRouter(work)
-    const syncA = new AttachmentSync(ctxA, { router: routerA, log: logger, config: {} })
+    const syncA = new AttachmentSync(ctxA, { router: routerA, attachmentsLocal, log: logger, config: {} })
     syncA.install()
-    const fileRef = await attA.saveFile({ data: Buffer.from('attachment bytes from A'), name: 'note.txt' })
+    const fileBytes = Buffer.from('attachment bytes from A')
+    const fileRef = await syncA.runInSession('session-A', () => attA.saveFile({ data: fileBytes, name: 'note.txt' }))
     const fileCandidate = classifyAttachmentRef(fileRef)
-    await syncA.mirrorToWorkspace(work, fileCandidate)
     const workspaceV1 = join(work, '.dsh', 'attachments', 'v1')
     const workspaceFile = join(workspaceV1, 'files', fileCandidate.hex.slice(0, 2), fileCandidate.hex, 'note.txt')
     const workspaceObject = join(workspaceV1, 'file-objects', fileCandidate.hex.slice(0, 2), fileCandidate.hex)
     assert.equal(existsSync(workspaceFile), true)
     assert.equal(existsSync(workspaceObject), true)
+    assert.deepEqual(await readFile(workspaceObject), fileBytes)
+    assert.equal(existsSync(join(homeA, 'attachments', 'v1')), false, 'A central attachment storage stays untouched')
 
     // 1x1 opaque PNG. Official attachment-local validates, normalizes and stores it.
     const png = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=', 'base64')
-    const imageRef = await attA.saveImage({ data: png, mediaType: 'image/png', name: 'pixel.png' })
+    const imageRef = await syncA.runInSession('session-A', () => attA.saveImage({ data: png, mediaType: 'image/png', name: 'pixel.png' }))
     const imageCandidate = classifyAttachmentRef(imageRef)
-    await syncA.mirrorToWorkspace(work, imageCandidate)
     const workspaceImage = join(workspaceV1, 'objects', imageCandidate.hex.slice(0, 2), imageCandidate.hex)
     assert.equal(existsSync(workspaceImage), true)
-    assert.deepEqual(
-      await readFile(workspaceImage),
-      await readFile(join(homeA, 'attachments', 'v1', 'objects', imageCandidate.hex.slice(0, 2), imageCandidate.hex)),
-    )
+    assert.equal(imageRef.bytes, (await readFile(workspaceImage)).byteLength)
+
+    // Higher-level admission and the fileUploads service also route before bytes land.
+    assert.equal(syncA.fileUploadsPatched, true)
+    const encodedRef = await syncA.runInSession('session-A', () => attA.admitEncodedFile({ data: Buffer.from('encoded upload').toString('base64'), name: 'encoded.txt' }))
+    const encodedCandidate = classifyAttachmentRef(encodedRef)
+    assert.equal(existsSync(join(workspaceV1, 'files', encodedCandidate.hex.slice(0, 2), encodedCandidate.hex, 'encoded.txt')), true)
+    const promptImages = await syncA.runInSession('session-A', () => attA.admitPromptContent([
+      { type: 'image', data: png.toString('base64'), mediaType: 'image/png', name: 'admitted.png' },
+    ]))
+    assert.equal(promptImages[0].type, 'image')
+    const admittedCandidate = classifyAttachmentRef(promptImages[0].attachment)
+    assert.equal(existsSync(join(workspaceV1, 'objects', admittedCandidate.hex.slice(0, 2), admittedCandidate.hex)), true)
+    const streamed = await ctxA.fileUploads.uploadStream({
+      sessionId: 'session-A',
+      name: 'streamed.bin',
+      data: (async function* () { yield Buffer.from('streamed attachment') })(),
+    })
+    const streamedCandidate = classifyAttachmentRef(streamed.file)
+    assert.equal(existsSync(join(workspaceV1, 'files', streamedCandidate.hex.slice(0, 2), streamedCandidate.hex, 'streamed.bin')), true)
+    const encodedViaUpload = await ctxA.fileUploads.upload({ id: 'session-A' }, {
+      data: Buffer.from('encoded rpc upload').toString('base64'), name: 'rpc.txt',
+    })
+    assert.equal(existsSync(join(workspaceV1, 'files', classifyAttachmentRef(encodedViaUpload.file).hex.slice(0, 2), classifyAttachmentRef(encodedViaUpload.file).hex, 'rpc.txt')), true)
+    const imageViaUpload = await ctxA.fileUploads.uploadImageStream({
+      sessionId: 'session-A',
+      mediaType: 'image/png',
+      name: 'upload.png',
+      data: (async function* () { yield png })(),
+    })
+    const uploadedImageCandidate = classifyAttachmentRef(imageViaUpload.image)
+    assert.equal(existsSync(join(workspaceV1, 'objects', uploadedImageCandidate.hex.slice(0, 2), uploadedImageCandidate.hex)), true)
+    assert.ok(syncA.stats.workspaceWrites >= 7)
+    assert.equal(syncA.stats.centralWrites, 0)
+    assert.equal(existsSync(join(homeA, 'attachments', 'v1')), false, 'image write also stays out of DSH_HOME')
     syncA.restore()
     await stopContext(ctxA)
     ctxA = undefined
@@ -273,7 +325,7 @@ test('referenced file and image attachments round-trip through the workspace sto
     // B gets a clean DSH_HOME and only the synced workspace.
     ctxB = await makeContext()
     const attB = await mountAttachmentStore(ctxB, homeB)
-    const syncB = new AttachmentSync(ctxB, { router: attachmentRouter(work), log: logger, config: {} })
+    const syncB = new AttachmentSync(ctxB, { router: attachmentRouter(work), attachmentsLocal, log: logger, config: {} })
     syncB.install()
     const centralFileB = join(homeB, 'attachments', 'v1', 'files', fileCandidate.hex.slice(0, 2), fileCandidate.hex, 'note.txt')
     assert.equal(existsSync(centralFileB), false)
@@ -281,8 +333,6 @@ test('referenced file and image attachments round-trip through the workspace sto
     let bytes = ''
     for await (const chunk of attB.readFileStream(fileRef)) bytes += Buffer.from(chunk).toString('utf8')
     assert.equal(bytes, 'attachment bytes from A')
-    assert.equal(existsSync(centralFileB), true)
-    // The central cache only needs the per-name read alias. The canonical object stays in the workspace store.
     assert.equal(existsSync(workspaceObject), true)
     const centralImageB = join(homeB, 'attachments', 'v1', 'objects', imageCandidate.hex.slice(0, 2), imageCandidate.hex)
     assert.equal(existsSync(centralImageB), false)
@@ -290,8 +340,11 @@ test('referenced file and image attachments round-trip through the workspace sto
     const storedImage = await attB.readImage(imageRef)
     assert.equal(storedImage.ref.mediaType, imageRef.mediaType)
     assert.equal(storedImage.data.byteLength, imageRef.bytes)
-    assert.equal(existsSync(centralImageB), true)
-    assert.ok(syncB.stats.cacheMaterializations >= 2)
+    assert.equal(existsSync(centralFileB), false, 'reading a file does not copy it back to DSH_HOME')
+    assert.equal(existsSync(centralImageB), false, 'reading an image does not copy it back to DSH_HOME')
+    assert.equal(existsSync(join(homeB, 'attachments', 'v1')), false, 'B never creates central attachment objects')
+    assert.ok(syncB.stats.workspaceReads >= 2)
+    assert.equal(syncB.stats.centralReads, 0)
     syncB.restore()
     await stopContext(ctxB)
     ctxB = undefined
