@@ -285,6 +285,22 @@ test('attachments are written directly to the workspace and never copied to DSH_
     assert.equal(existsSync(workspaceImage), true)
     assert.equal(imageRef.bytes, (await readFile(workspaceImage)).byteLength)
 
+    // Request-image transforms are cached under the workspace .dsh, not the
+    // machine-wide DSH_HOME cache. An 8x8 opaque PNG forces a resize to 2x2.
+    const cachePng = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAgAAAAICAYAAADED76LAAAAAXNSR0IArs4c6QAAAARnQU1BAACxjwv8YQUAAAAJcEhZcwAADsMAAA7DAcdvqGQAAAAdSURBVChTYzihIfJfpOLOf1w0Az5JED0cTBD5DwCe4I1BPT91iwAAAABJRU5ErkJggg==', 'base64')
+    const cacheImageRef = await syncA.runInSession('session-A', () => attA.saveImage({ data: cachePng, mediaType: 'image/png', name: 'cache.png' }))
+    const requestImage = await attA.readImageRequest(cacheImageRef, {
+      width: 2, height: 2, maxImageBytes: 1024, imageTargetBytes: 512,
+    })
+    assert.equal(requestImage.width <= 2 && requestImage.height <= 2, true)
+    assert.equal(['image/png', 'image/jpeg', 'image/webp'].includes(requestImage.mediaType), true)
+    assert.equal(syncA.stats.workspaceRequestImages, 1)
+    assert.equal(syncA.stats.centralRequestImages, 0)
+    const requestFiles = await filesUnder(join(work, '.dsh', 'cache', 'attachments', 'request-images'))
+    assert.equal(requestFiles.length, 1)
+    assert.equal((await stat(requestFiles[0])).size > 0, true)
+    assert.equal(existsSync(join(homeA, 'cache', 'attachments')), false, 'request-image cache never lands in central DSH_HOME')
+
     // Higher-level admission and the fileUploads service also route before bytes land.
     assert.equal(syncA.fileUploadsPatched, true)
     const encodedRef = await syncA.runInSession('session-A', () => attA.admitEncodedFile({ data: Buffer.from('encoded upload').toString('base64'), name: 'encoded.txt' }))
@@ -318,11 +334,17 @@ test('attachments are written directly to the workspace and never copied to DSH_
     assert.ok(syncA.stats.workspaceWrites >= 7)
     assert.equal(syncA.stats.centralWrites, 0)
     assert.equal(existsSync(join(homeA, 'attachments', 'v1')), false, 'image write also stays out of DSH_HOME')
+    // Simulate a store mounted by an older plugin version: the global reuse
+    // registry keeps the instance, but its old override points at DSH_HOME's
+    // request-image cache. The new plugin must correct it on reuse.
+    const reusedStore = [...syncA.stores.values()][0].store
+    reusedStore.cacheRoot = join(homeB, 'cache', 'attachments')
     syncA.restore()
     await stopContext(ctxA)
     ctxA = undefined
 
     // B gets a clean DSH_HOME and only the synced workspace.
+    await rm(join(work, '.dsh', 'cache', 'attachments', 'request-images'), { recursive: true, force: true })
     ctxB = await makeContext()
     const attB = await mountAttachmentStore(ctxB, homeB)
     const syncB = new AttachmentSync(ctxB, { router: attachmentRouter(work), attachmentsLocal, log: logger, config: {} })
@@ -343,6 +365,14 @@ test('attachments are written directly to the workspace and never copied to DSH_
     assert.equal(existsSync(centralFileB), false, 'reading a file does not copy it back to DSH_HOME')
     assert.equal(existsSync(centralImageB), false, 'reading an image does not copy it back to DSH_HOME')
     assert.equal(existsSync(join(homeB, 'attachments', 'v1')), false, 'B never creates central attachment objects')
+    assert.equal(syncB.stats.repairedCacheRoots, 1, 'the reused store moves its request-image cache to the workspace')
+    const migratedRequest = await attB.readImageRequest(cacheImageRef, {
+      width: 2, height: 2, maxImageBytes: 1024, imageTargetBytes: 512,
+    })
+    assert.equal(migratedRequest.width <= 2 && migratedRequest.height <= 2, true)
+    const migratedRequestFiles = await filesUnder(join(work, '.dsh', 'cache', 'attachments', 'request-images'))
+    assert.equal(migratedRequestFiles.length, 1)
+    assert.equal(existsSync(join(homeB, 'cache', 'attachments')), false, 'B request-image cache stays out of DSH_HOME')
     assert.ok(syncB.stats.workspaceReads >= 2)
     assert.equal(syncB.stats.centralReads, 0)
     syncB.restore()

@@ -9,7 +9,8 @@
 3. 工作区由 SeaFile 等文件同步工具在两台 Windows 电脑间同步；两边 Windows 用户名、盘符或目录前缀不同。两台电脑都安装本插件，且不同时运行 DSH。
 4. 电脑 B 启动或运行中收到 A 的会话日志后，自动发现该会话，把会话 ID 挂接到 B 本机对应的工作区下。
 5. B 打开 A 的会话时，不修改会话头，不改写历史记录；通过 DSH 正式的工作目录变更接口，把该会话的有效工作目录切到 B 本机的工作区目录，使文件、命令、检索工具在新电脑上正常工作。
-6. 现有保存在 `~/.dsh/sessions` 的历史会话继续可读、可续写，不强制迁移；不在任何已注册工作区内的会话继续使用官方默认集中存储。
+6. 工作区会话运行期自动产生的工具 spill、子进程完整输出、图片请求缓存与 Office 转换输出也落在所属工作区的 `.dsh`，不散落在 `%TEMP%` 或用户目录。
+7. 现有保存在 `~/.dsh/sessions` 的历史会话继续可读、可续写，不强制迁移；不在任何已注册工作区内的会话继续使用官方默认集中存储。
 
 ## 2. 已核实的 DSH 0.4.0-rc.2 行为
 
@@ -44,7 +45,7 @@
 - 通用文件原始对象：`file-objects/<sha256 前两位>/<sha256>`；按显示名读取的别名路径：`files/<sha256 前两位>/<sha256>/<安全文件名>`。
 - 图片和文件均按内容寻址；引用只保存内容摘要和元数据，不保存机器路径。
 - 在原生组合中，上传成功后、消息写入会话日志前，附件会先保存到单例的集中附件库。这正是本插件需要改掉的写入点：项目会话的附件必须在第一次落盘时直接进入该工作区的附件库。
-- 图片请求用的缩放/转码版本是可重建缓存，位于本机 `cache/attachments/...`；它不是附件原始对象，不需要同步。
+- 图片请求用的缩放/转码版本是可重建缓存，官方默认位于本机 `cache/attachments/...`。工作区会话的请求缓存改由该工作区的官方附件实例生成，进入 `<W>/.dsh/cache/attachments/request-images`；它不是附件原始对象，可删除并重建。
 
 ## 3. 架构
 
@@ -53,6 +54,8 @@
 - `lib/core.js`：纯函数（路径匹配、cwd 映射、附件引用识别、官方内容寻址路径推导）。
 - `lib/router.js`：会话持久化路由层。保留原集中后端服务实例作为 central，按工作区挂载额外的官方 JSONL 后端实例。
 - `lib/attachments.js`：附件原生存储路由。按工作区挂载独立的官方 LocalAttachmentStore 实例，写入前选择目标库，读取时直接定位所属库。
+- `lib/runtime.js`：工具 spill 与子进程完整输出的工作区路由。复用官方 `dsh-spill-local` 写入器，并在同步 `spawn()` 期间为官方 `dsh-subprocess-local` 选择该会话的 spill 目录。
+- `lib/office.js`：把官方 OfficeKit 的 `outputs` 路由为每工作区一个官方 `OutputStore`，保留官方保留期、字节预算、会话释放与卸载清理语义。
 - `lib/input.js`：模块装载、日志、状态文件等辅助。
 - `index.js`：Cordis 插件入口，等待所有依赖就绪后初始化并安装清理函数。
 
@@ -72,6 +75,17 @@ W/
         objects/...
         file-objects/...
         files/...
+    spill/
+      session-<sha256(sessionId) 前12位>/
+        <随机前缀>-<工具结果名称>
+        dsh-subprocess-<pid>-<序号>-<随机>-stdout.log
+        dsh-subprocess-<pid>-<序号>-<随机>-stderr.log
+    cache/
+      attachments/
+        request-images/...
+    office-kit/
+      outputs/
+        session-<sha256(owner) 前24位>/<uuid>/<文件名>
 ```
 
 - 该工作区的会话存储后端 root = `W/.dsh/sessions`，它仍是官方 `dsh-session-persistence-jsonl` 的实现、配置、压缩和格式。
@@ -141,11 +155,21 @@ W/
 
 读取路径：
 
-1. `readImage`、`readImageRequest`（经覆盖后的 `readImage`）、`readFileStream` 按引用的 `attachmentId` 摘要和显示名，在所有已知工作区的附件根中定位对象；找到哪个工作区后，直接调用那个工作区官方实例的读取/校验实现。
+1. `readImage`、`readImageRequest`、`readFileStream` 按引用的 `attachmentId` 摘要和显示名，在所有已知工作区的附件根中定位对象；找到哪个工作区后，直接调用那个工作区官方实例的读取/校验实现。`readImageRequest` 是在基础服务上单独覆盖的：图片属于工作区时交给工作区实例，使其派生缓存进入该工作区的 `cache/attachments`；旧中心附件仍用原实例。
 2. `imageHostPath` / `fileHostPath` 返回工作区中的真实对象路径；只有工作区不存在该对象时才回退原集中库，以兼容旧历史会话。
-3. 不把工作区对象复制或回填到 `DSH_HOME/attachments`。官方 `readImageRequest` 可能在本机 `DSH_HOME/cache/attachments` 生成模型请求用的缩略/转码缓存；那是可删除的派生缓存，不是附件库，也不参与同步。
+3. 不把工作区对象复制或回填到 `DSH_HOME/attachments`。工作区会话的模型请求缩略/转码缓存由工作区实例写入 `<W>/.dsh/cache/attachments/request-images`；旧中心会话仍在 `DSH_HOME/cache/attachments`。
 
 这样附件对象从产生时就只存在于同步工作区；B 上读取的是同一份工作区字节，由官方附件实现完成摘要、字节数和图片头校验。
+
+### 3.6 会话运行期文件路由
+
+DSH 官方还有三个按会话自动写文件的运行期组件，插件在它们正式的服务接口上接入工作区路由，不复制文件、不改写会话事件：
+
+- **工具 spilled text**：`ctx.spillStore.saveText(input)` 由官方 `LocalSpillStore` 实现。插件覆盖该实例的方法；有 `input.owner.sessionId` 时解析工作区并调用官方导出的 `saveTextFile({ root: <W>/.dsh/spill, sessionId, suggestedName, content })`。文件名随机性、只读权限、防路径穿越的名称编码、session 子目录哈希均沿用官方实现。无法解析工作区（旧中心或未知会话）或写入失败时调用原方法回退官方临时根。
+- **子进程完整输出**：`ctx.subprocess.spawn(spec)` 由官方 `LocalSubprocessRuntime` 实现，其 spill 目录来自实例字段 `internals.spillDir`，每次 spawn 同步复制。插件包装 `spawn()`：通过 `agents.currentInitiator().id` 与路由缓存同步取得当前会话工作区，创建 `<W>/.dsh/spill/session-<哈希>`，在本次同步 spawn 期间设置 `internals.spillDir`，随后在 `finally` 中还原。`spawn()` 是同步接口，恢复发生在启动返回前，不会影响并发启动；终端 spawn 不使用该 spill 目录，因此不改。无工作区会话时保留官方默认行为。
+- **Office 转换/重算输出**：官方 `OfficeKit` 持有一个 `OutputStore`，按 owner 会话分目录保存转换结果，供 `document_convert` / `document_recalculate` 返回路径。插件把实例的 `outputs` 换成路由对象，`save(owner, name, data)` 按 owner 找到工作区后使用该工作区的官方 `OutputStore`；`release(owner)` 扇出到原库和该 owner 用过的所有工作区库；OfficeKit 服务卸载时 `dispose()` 清理所有工作区库和原库。插件自身卸载时恢复原 `OutputStore`；已创建的工作区输出留在原处，由各自保留期定时器清理，不因插件重载而删除刚返回给文档工具的路径。官方 `outputDirectory` 公开字段保持原值，不影响文档工具的本地执行世界检查。
+
+这些文件属于工作区会话的运行内容，因此随 `.dsh` 同步；工作区 spill 不自动删除，避免删掉会话历史仍引用的完整输出。跨所有工作区共享的 `cache/session-search`、`storages/session_projcache` 与账号级 `llm-deepseek/files-v3.json` 仍是机器本地/全局缓存，保持在用户目录。
 
 ## 4. 安全、恢复与限制
 
@@ -155,7 +179,7 @@ W/
 - 旧集中会话不自动迁移。需要把旧会话同步到其他电脑时，应单独做离线迁移（本版本不执行）。
 - 不并发运行是使用前提；内容寻址附件相同字节无冲突，但同一个追加式会话日志不能由两台电脑同时写。
 - 切换电脑前必须完全退出源端 DSH 并等待同步完成。若源端仍在运行，SeaFile 可能把半途日志送到另一台；在另一台恢复会写入崩溃恢复收尾事件，而源进程继续写入迟到结果，形成 `interrupted` 收尾插在继续执行的 turn 中间的损坏事件流。这类源端日志结构损坏需用仓库的 `tools/repair-session.mjs` 在双端停机后离线修复；它不改写路径，也不是路径重映射能造成的。
-- 相同 DSH 版本（0.4.0-rc.2）与相同插件版本部署在每台电脑；凭据、模型设置、插件配置、UI 缓存、投影缓存不随工作区同步。
+- 相同 DSH 版本（0.4.0-rc.2）与相同插件版本部署在每台电脑；凭据、模型设置、插件配置、UI 缓存、跨工作区的搜索索引与投影缓存不随工作区同步。
 - SeaFile 必须同步隐藏点目录 `.dsh`，并等待日志传输完成后再在另一台打开会话。
 - header 和工具历史文本中的旧绝对路径字符不会改写；它们只是历史内容。运行时有效目录由 `workingDirectory` projection 决定。
 - 仅重映射工作区主目录及可对应的子目录；工作区外的 Git worktree、外部绝对路径需自行保证两台电脑路径存在，或将 worktree 放在同步工作区内。
@@ -167,5 +191,6 @@ W/
 1. `node:test` 纯函数测试：目录匹配、工作区归属、跨机 cwd 映射、附件引用扫描、摘要路径。
 2. 路由/文件测试：模拟两个不同绝对路径的“A 电脑/ B 电脑”工作区目录，使用官方 JSONL 格式复制会话；验证 B 能读到 A header、按 id 打开、继续追加、列表包含，且 B 本地 cwd 由映射得到。
 3. 附件测试：通过官方附件库实例写入文件/图片/流，验证对象只出现在工作区且 `DSH_HOME/attachments` 不生成对象；在另一台模拟电脑的干净 DSH_HOME 下直接读取工作区对象并验证，确认读取后仍不生成任何集中附件副本。
-4. 安装到本机 desktop profile，用 `plugin_manager` 确认 `application: applied` 和 entry active；通过 `cordis_inspect`/状态文件确认各工作区 backend 挂载和会话挂接。
-5. 在本机创建测试会话与附件，确认新文件实际出现在 `Desktop/.dsh`（或测试工作区）；验证旧 central 会话仍可见。
+4. 运行期文件测试：使用官方 `LocalSpillStore`、`LocalSubprocessRuntime`、`LocalAttachmentStore`、`OfficeKit` 实例，验证工作区会话的 spill、完整子进程输出、请求图片缓存与 Office 输出进入工作区 `.dsh`；旧中心会话继续走原位置，恢复后官方原型方法保持不变。
+5. 安装到本机 desktop profile，用 `plugin_manager` 确认 `application: applied` 和 entry active；通过状态文件确认各工作区 backend 挂载、会话挂接，以及 `runtime`、`officeOutputs` 路由补丁已安装且计数正常。
+6. 在本机创建测试会话与附件，确认新文件实际出现在 `Desktop/.dsh`（或测试工作区）；验证旧 central 会话仍可见。

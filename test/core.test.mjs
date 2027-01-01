@@ -2,12 +2,18 @@ import test from 'node:test'
 import assert from 'node:assert/strict'
 import {
   attachmentsRootForWorkspace,
+  attachmentCacheRootForWorkspace,
   attachmentRelativePaths,
+  cacheRootForWorkspace,
   classifyAttachmentRef,
   findWorkspaceForCwd,
   isPathInside,
   localDirectoryForMissingProject,
+  officeKitOutputRootForWorkspace,
+  sessionSpillDirName,
   sessionRootForWorkspace,
+  spillRootForWorkspace,
+  spillSessionDirForWorkspace,
   workspaceInfoFromRegistry,
 } from '../lib/core.js'
 
@@ -19,6 +25,20 @@ const workspaces = [
 test('workspace paths use the main directory .dsh', () => {
   assert.equal(sessionRootForWorkspace('C:\\Work\\P'), 'C:\\Work\\P\\.dsh\\sessions')
   assert.equal(attachmentsRootForWorkspace('C:\\Work\\P'), 'C:\\Work\\P\\.dsh\\attachments\\v1')
+  assert.equal(spillRootForWorkspace('C:\\Work\\P'), 'C:\\Work\\P\\.dsh\\spill')
+  assert.equal(cacheRootForWorkspace('C:\\Work\\P'), 'C:\\Work\\P\\.dsh\\cache')
+  assert.equal(attachmentCacheRootForWorkspace('C:\\Work\\P'), 'C:\\Work\\P\\.dsh\\cache\\attachments')
+  assert.equal(officeKitOutputRootForWorkspace('C:\\Work\\P'), 'C:\\Work\\P\\.dsh\\office-kit\\outputs')
+})
+
+test('spill session directories use the official stable hash layout', () => {
+  const sessionId = 'session-runtime-files'
+  assert.match(sessionSpillDirName(sessionId), /^session-[0-9a-f]{12}$/)
+  assert.equal(
+    spillSessionDirForWorkspace('C:\\Work\\P', sessionId),
+    `C:\\Work\\P\\.dsh\\spill\\${sessionSpillDirName(sessionId)}`,
+  )
+  assert.notEqual(sessionSpillDirName('session-a'), sessionSpillDirName('session-b'))
 })
 
 test('workspace matching chooses the most specific registered directory', () => {

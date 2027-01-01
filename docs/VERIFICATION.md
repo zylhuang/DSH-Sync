@@ -2,15 +2,16 @@
 
 验证时间：2027-01-01（Asia/Shanghai）
 
-环境：Windows，DSH Desktop `0.4.0-rc.2`，`desktop` profile，插件 `dsh-workspace-sync@0.1.2`（前几轮功能验证分别在 0.1.0/0.1.1 源码上完成）。
+环境：Windows，DSH Desktop `0.4.0-rc.2`，`desktop` profile，插件 `dsh-workspace-sync@0.2.0`（前几轮功能验证分别在 0.1.0/0.1.1/0.1.2 源码上完成）。
 
 ## 已通过
 
 ### 1. 语法与纯函数测试
 
-- `index.js`、`lib/core.js`、`lib/router.js`、`lib/attachments.js`、`lib/remap.js`、`lib/input.js` 全部通过 `node --check`。
-- `test/core.test.mjs`：6 项通过。覆盖工作区路径、最长前缀匹配、跨机 cwd 映射、附件引用分类与非法文件名拒绝、官方内容寻址路径。
+- `index.js`、`lib/core.js`、`lib/router.js`、`lib/attachments.js`、`lib/runtime.js`、`lib/office.js`、`lib/remap.js`、`lib/input.js` 全部通过 `node --check`。
+- `test/core.test.mjs`：7 项通过。覆盖工作区路径、spill 会话目录哈希、最长前缀匹配、跨机 cwd 映射、附件引用分类与非法文件名拒绝、官方内容寻址路径。
 - `test/remap.test.mjs`：4 项通过。覆盖 `agent/created` 将缺失的异地 cwd 映射为本机工作区、保留存在的相对子目录、已有目录不修改、失败时明确拒绝。
+- `test/runtime.test.mjs`：3 项通过。使用官方 `LocalSpillStore`、`LocalSubprocessRuntime`、`LocalAttachmentStore` 与 `OfficeKit` 验证工作区运行期文件、回退与恢复。
 
 ### 2. 官方组件集成测试
 
@@ -30,6 +31,13 @@
 - 验证文件别名、文件原始对象、图片对象都在工作区；`DSH_HOME/attachments/v1` 在全部写入后仍不存在，写计数为 `workspaceWrites >= 7, centralWrites = 0`。
 - 模拟电脑 B 使用另一个全新的 `DSH_HOME` 和空附件库，只拿到同步工作区；`fileHostPath` / `imageHostPath` 返回工作区真实路径，`readFileStream` 和 `readImage` 直接通过官方工作区实例校验读取原文与图片。
 - 读取后 B 的 `DSH_HOME/attachments/v1` 仍不存在，`workspaceReads >= 2, centralReads = 0`：没有向用户目录复制或回填附件对象。
+- 以 8×8 PNG 调用基础服务 `readImageRequest`，目标 2×2：请求版本由工作区附件实例生成，文件只出现在 `工作区/.dsh/cache/attachments/request-images`；`DSH_HOME/cache/attachments` 不存在，`workspaceRequestImages = 1, centralRequestImages = 0`。
+
+运行期文件（`test/runtime.test.mjs`）：
+
+- 工具 spill：官方 `LocalSpillStore.saveText` 被覆盖后，`session-A` 的完整结果写入 `工作区/.dsh/spill/session-<官方哈希>/...`；旧中心会话仍写入其原临时根；恢复后 `saveText` 回到官方原型方法。
+- 子进程输出：使用真实 PowerShell 子进程产生 6000 字节 stdout、内存上限 64 字节，完整输出写入 `工作区/.dsh/spill/session-<哈希>/dsh-subprocess-...-stdout.log`；服务 `internals` 在 spawn 后恢复为原值；旧中心会话仍写入预先配置的官方回退目录；恢复后 `spawn` 回到官方原型方法。
+- Office 输出：挂载真实 `OfficeKit`（`OutputStore` 限制与保留期使用官方默认），保存 `session-A` 的输出只进入 `工作区/.dsh/office-kit/outputs/...`，中央输出根不存在；`release` 删除工作区输出；旧中心会话仍进入原 `outputDirectory`；恢复后 `officeKit.outputs` 是原官方 `OutputStore` 实例。
 
 ### 3. 真实运行中的 Desktop Host 冒烟测试
 
@@ -70,6 +78,19 @@
 - 只读核对 DSH 源码链路：`ApiSessionList.list()` → `sessionQuery.listSessions()` → `sessionPersistence.list()` 取出会话头；`WorkspaceRegistry` 在自身启动时一次性把该列表放入私有内存 `headers` 索引；`Workspace.sessionIds` getter 只返回同时存在于持久化成员记录和内存 `headers` 的 id。我们的插件晚于 WorkspaceRegistry 启动，因此启动索引时还没有项目后端，磁盘登记的 Hive 会话被运行时过滤掉。
 - 另一根因：`Workspace.attachSession(id)` 仅在成员记录**不包含** id 时才调用 `readSessionHeader()`。对已经写入 `workspace.json` 但运行时未索引的同步会话，直接 attach 不会补索引，导致界面一直空白；此前偶尔能显示，是新建成员时意外走了这条索引刷新路径，所以表现不稳定且需等定时扫描。
 - 修复：Router 在 `install()` 中 await 首次 reconciliation；发现“成员记录存在但 `workspace.sessionIds` 不包含”时，使用公开 API `detachSession` → `attachSession` 强制原生 `readSessionHeader()` 重建索引。首个会话会一次索引所有后端会话头；随后运行中同步的新会话直接 `attachSession` 触发索引。`list()` 并行读取项目后端，并在发现未索引项目会话时立即调度 reconciliation；status 增加 `visibleSessions`、`reindexedSessions`、`lastListMs`。
-- 新增集成测试 `refreshes the workspace runtime header index for pre-accounted synced sessions`：模拟真实 WorkspaceRegistry 的持久成员记录/内存索引分离行为，修复前 `sessionIds=[]`，`SyncRouter.install()` 后变为 `[id]`，官方后端 list 也包含会话。全套共 16 项测试通过（core 6、repair 3、remap 4、integration 3）。
+- 新增集成测试 `refreshes the workspace runtime header index for pre-accounted synced sessions`：模拟真实 WorkspaceRegistry 的持久成员记录/内存索引分离行为，修复前 `sessionIds=[]`，`SyncRouter.install()` 后变为 `[id]`，官方后端 list 也包含会话。当时全套共 16 项测试通过（core 6、repair 3、remap 4、integration 3）。
 - 在正在运行的 Desktop Host 重载插件后实测日志：`reindexed synced session session-72591464-... in workspace "Hive"`、`attached synced session session-f36f24d1-... in workspace "Hive"`，`installed: 9 workspaces, 2 workspace session stores mounted`。状态：`reindexedSessions = 1`、`reconciledAttachments = 1`、`errors = 0`；Hive 的运行时 `visibleSessions = 2`，`listCalls = 1` 时 `lastListMs = 4 ms`（本机实测）。
 - 已用真实运行态数据核对 Hive 两个日志均通过官方后端校验：空会话 3 个事件，修复后的会话 221 个事件、最后 `session/end-seed`。仍无法用桌面截图自动确认侧栏像素显示（CUA 授权限制）；运行时成员数、插件日志和官方列表均已确认。
+
+## 2027-01-01 15:03 会话运行期文件审计与路由（0.2.0）
+
+- 审计范围：本机 `%USERPROFILE%\.dsh`、`%TEMP%` 中所有 `dsh-*` 目录，以及官方 DSH 0.4.0-rc.2 包源码中 `dshHomePath`、`dshCachePath`、`tmpdir`、`mkdtemp`、`spillStore.saveText`、`subprocess.spawn`、`OfficeKit.outputs` 的写入点。
+- 实测本机旧落点：`%TEMP%\dsh-spill-*`（超大工具结果）、`%TEMP%\dsh-subprocess-*`（完整子进程输出）、`%TEMP%\dsh-acl-skill-*`（沙箱诊断 skill 资源副本）、`%USERPROFILE%\.dsh\cache\attachments\request-images`（201 个请求图片缓存文件）、`%USERPROFILE%\.dsh\cache\session-search`（约 77 MB 的跨工作区 FTS 索引）、`%USERPROFILE%\.dsh\storages\session_projcache\sessions`（41 个投影检查点文件）。`office-kit\outputs` 当时为空，但源码确认其为按会话 owner 保存的转换输出缓存。
+- 分类：工作区会话的日志、附件、工具 spill、子进程完整输出、请求图片缓存、Office 输出路由到 `<W>\.dsh`；旧中心会话数据、全局安装/凭据、跨工作区共享的搜索索引与投影检查点保持机器本地；调用结束即删除的引擎临时文件仍在系统临时目录。完整目录表见 `docs/RUNTIME-FILES.md`。
+- 新增 `lib/runtime.js`：调用官方 `dsh-spill-local` 导出的 `saveTextFile` 写工作区 spill；包装官方 `LocalSubprocessRuntime.spawn`，在同一同步调用内设置并从 `finally` 还原 `internals.spillDir`。
+- 新增 `lib/office.js`：将官方 OfficeKit 的 `outputs` 路由为每工作区一个官方 `OutputStore`，保留官方保留期、字节上限、owner 释放与 dispose 语义。
+- 修正 `lib/attachments.js`：不再把工作区附件实例的 `cacheRoot` 指向集中缓存，并覆盖基础服务的 `readImageRequest`，按图片所属工作区分派到工作区实例；对热重载复用全局注册表中的旧实例，检测并迁移旧的集中 `cacheRoot`，新增 `repairedCacheRoots` 计数。
+- 本机全套测试 **20 项通过**：core 7、repair 3、remap 4、runtime 3、integration 3。运行期测试使用 DSH 安装中的真实官方模块：`LocalSpillStore` 写入工作区与旧中心回退；真实 PowerShell 子进程生成 6000 字节输出并落盘到 `工作区/.dsh/spill/session-<哈希>/dsh-subprocess-...-stdout.log`；真实 OfficeKit 的 `OutputStore` 写入、释放与恢复；运行后官方原型方法与 `internals` 均已还原。
+- 附件集成测试新增请求图缓存断言：写入/读取不触碰 `DSH_HOME/attachments`，8×8 PNG 的 2×2 请求版本只出现在 `工作区/.dsh/cache/attachments/request-images`，旧注册表缓存根在复用时被纠正，`DSH_HOME/cache/attachments` 不生成。
+- 在正在运行的 Desktop Host 重载 0.2.0 后状态：`runtime.installed = true`、`runtime.spillStorePatched = true`、`runtime.subprocessPatched = true`、`officeOutputs.installed = true`，三组错误计数均为 0，`router.installed = true`、`router.errors = 0`；Hive `visibleSessions = 2`、Desktop `visibleSessions = 11`。插件日志仅出现正常的 unload/install、Hive 会话重新挂接，无运行时路由警告。
+- 未在真实工作区会话中故意制造超大工具输出或 Office 转换来留下测试文件；这条路径由真实官方组件集成测试和运行 Host 的补丁安装状态共同验证。没有第二台真实电脑，跨机真实 SeaFile 传输仍沿用既有前提。

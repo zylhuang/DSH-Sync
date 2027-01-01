@@ -4,8 +4,10 @@ import { join } from 'node:path'
 import { pathToFileURL } from 'node:url'
 import { AttachmentSync } from './lib/attachments.js'
 import { createLog, writeStatus } from './lib/input.js'
+import { OfficeOutputsSync } from './lib/office.js'
 import { installCwdRemap } from './lib/remap.js'
 import { SyncRouter } from './lib/router.js'
+import { RuntimeFilesSync } from './lib/runtime.js'
 
 export const name = 'workspace-sync'
 export const inject = ['sessionPersistence', 'workspaceRegistry', 'workingDirectory', 'attachments']
@@ -13,6 +15,7 @@ export const inject = ['sessionPersistence', 'workspaceRegistry', 'workingDirect
 const JSONL_PACKAGE = '@deepseek-ai/dsh-session-persistence-jsonl'
 const SEAM_PACKAGE = '@deepseek-ai/dsh-session-persistence'
 const ATTACHMENTS_PACKAGE = '@deepseek-ai/dsh-attachment-local'
+const SPILL_PACKAGE = '@deepseek-ai/dsh-spill-local'
 
 function packageUrl(specifier) {
   const anchors = []
@@ -43,6 +46,7 @@ export async function apply(ctx, rawConfig = {}) {
     scanIntervalMs: 5000,
     fallbackToCentral: true,
     routeAttachments: true,
+    routeRuntimeFiles: true,
     remapWorkingDirectory: true,
     ...(rawConfig && typeof rawConfig === 'object' ? rawConfig : {}),
   }
@@ -51,6 +55,7 @@ export async function apply(ctx, rawConfig = {}) {
   let seam
   let jsonl
   let attachmentsLocal
+  let spillLocal
   try {
     seam = await import(packageUrl(SEAM_PACKAGE))
     jsonl = await import(packageUrl(JSONL_PACKAGE))
@@ -58,6 +63,11 @@ export async function apply(ctx, rawConfig = {}) {
   } catch (error) {
     log.error(`cannot load the official JSONL backend modules: ${error?.stack ?? error}`)
     return
+  }
+  try {
+    spillLocal = await import(packageUrl(SPILL_PACKAGE))
+  } catch (error) {
+    log.warn(`cannot load the official spill backend module; tool spill files keep their default location: ${error?.message ?? error}`)
   }
   const service = ctx.sessionPersistence
   const baseClass = providerBaseClass(service)
@@ -68,15 +78,19 @@ export async function apply(ctx, rawConfig = {}) {
 
   const router = new SyncRouter(ctx, { jsonl, seam, service, config, log })
   const attachments = new AttachmentSync(ctx, { router, attachmentsLocal, log, config })
+  const runtimeFiles = new RuntimeFilesSync(ctx, { router, spillLocal, log, config })
+  const officeOutputs = new OfficeOutputsSync(ctx, { router, log, config })
   let disposers = []
   let statusTimer
   let status = () => ({
     generatedAt: new Date().toISOString(),
     plugin: 'dsh-workspace-sync',
-    version: '0.1.2',
+    version: '0.2.0',
     dsh: '0.4.0-rc.2',
     router: router.status(),
     attachments: attachments.status(),
+    runtime: runtimeFiles.status(),
+    officeOutputs: officeOutputs.status(),
   })
   ctx.effect(() => () => {
     if (statusTimer !== undefined) clearInterval(statusTimer)
@@ -86,6 +100,8 @@ export async function apply(ctx, rawConfig = {}) {
       } catch {}
     }
     attachments.restore()
+    officeOutputs.restore()
+    runtimeFiles.restore()
     router.restore()
     writeStatus(dshHome, { ...status(), generatedAt: new Date().toISOString(), stopped: true })
     log.info('plugin unloaded; session persistence routing restored')
@@ -94,6 +110,10 @@ export async function apply(ctx, rawConfig = {}) {
     await router.install()
     if (config.routeAttachments !== false) {
       attachments.install()
+    }
+    if (config.routeRuntimeFiles !== false) {
+      runtimeFiles.install()
+      officeOutputs.install()
     }
     if (config.remapWorkingDirectory !== false) {
       disposers.push(installCwdRemap(ctx, { router, log }))
@@ -105,6 +125,8 @@ export async function apply(ctx, rawConfig = {}) {
   } catch (error) {
     router.restore()
     attachments.restore()
+    officeOutputs.restore()
+    runtimeFiles.restore()
     log.error(`installation failed: ${error?.stack ?? error}`)
     throw error
   }
