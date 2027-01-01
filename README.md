@@ -45,7 +45,7 @@ DSH `0.4.0-rc.2` 的 Host-only 插件：把**原生会话日志**和**会话引�
 
 ## 诊断与恢复
 
-- 本机状态：`~/.dsh/workspace-sync/status.json`，包含已挂载工作区、根目录、挂接会话计数和最近错误。
+- 本机状态：`~/.dsh/workspace-sync/status.json`，包含已挂载工作区、根目录、`visibleSessions`（DSH 运行时实际可见的成员数）、挂接/补索引计数、最近 `list` 耗时和最近错误。
 - 本机日志：`~/.dsh/workspace-sync/plugin.log`。
 - 停用插件后新会话回到官方集中存储；已经写入工作区的文件不会被删除，但需重新启用插件才能在 DSH 中继续列出它们。
 - 不要手动移动正在写入的会话日志。迁移旧会话请先退出 DSH，并另行备份。

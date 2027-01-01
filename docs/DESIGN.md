@@ -87,7 +87,7 @@ W/
 - `create(header, options)`：路由到 workspace backend 或 central；记录 id→backend。发生与已有会话冲突或 DSH 语义错误时原样抛出；工作区后端不可创建时才回退 central 并记录警告。
 - `open(id, access, options)`：在已挂载后端中按 id 定位。读取/写入、fork 继承、恢复均走原后端真实 handle。
 - `stat(id, options)`：定位并返回原后端 snapshot。
-- `list(options)`：合并 central 与全部 workspace backend 的快照，同 id 时 workspace 快照优先。
+- `list(options)`：并行读取 central 与全部 workspace backend 的后端列表，再合并快照，同 id 时 workspace 快照优先。列表调用中发现项目会话存在但本机工作区运行时不可见时，会立即排入一次 reconciliation，而不是只等下一次定时扫描。
 - `flush()`：扇出到 central 与全部 workspace backend。
 - `reserveDeletion(id)`：委托给拥有该会话的后端，删除后清掉 id 定位缓存。
 - `drainFlushed()`：扇出到所有后端，保持派生索引的刷新通知。
@@ -102,8 +102,9 @@ W/
 1. 读取本机 `workspaceRegistry.list()`，对每个工作区的所有资源目录建立规范化路径索引；主目录决定 `.dsh` 位置。
 2. 对已存在 `W/.dsh/sessions` 的工作区挂载 workspace backend。
 3. 列举这些后端中的会话；对每个非子代理会话（`origin !== 'subagent'` 且 delegationDepth 不大于 0），若本机 `resolveBySession(id)` 为空，则调用该工作区实体的 `attachSession(id)`。
-4. 固定间隔重扫（默认 5000 ms）。SeaFile 在 DSH 运行中同步来的新日志会在一轮扫描内被挂接。
-5. 周期扫描只挂接尚未归属的顶层会话；已属于本机其他工作区的会话不移动。子代理由父会话按 lineage 显示，不单独挂为工作区顶层成员。
+4. **刷新 DSH 的运行时 header index**：DSH 的侧栏不是直接读取 `workspace.json`，而是只显示“持久化成员登记存在 **且** WorkspaceRegistry 内存 `headers` 索引包含该会话头”的 id。WorkspaceRegistry 只在自身启动时调用 `sessionPersistence.list()` 建一次内存索引；本插件在它之后才接管工作区后端，所以启动后第一次扫描时，已登记的同步会话可能只有磁盘成员记录、没有内存索引。此时 `workspace.sessionIds` 看不见它们，且直接 `attachSession(id)` 会因记录已包含 id 而跳过 `readSessionHeader()`。插件检测到这种差异后，对不可见但已登记的会话用公开 API `detachSession(id)` → `attachSession(id)`：第二次调用走过原生 `readSessionHeader()`，它会重新列举持久化并一次补全所有项目会话头，然后再把该会话放回工作区。第一个会话触发全量补索引后，其余同批会话立即可见，不再需要逐个重挂。
+5. 初次 reconciliation 在插件 `install()` 完成前被 await，随后才把附件路由和 cwd 重映射注册为可用；运行中固定间隔重扫（默认 5000 ms）。SeaFile 同步来的新会话由 `attachSession` 触发原生索引并挂接；如果 UI 的 session list 先发现它不可见，`list()` 会立刻调度同一 reconciliation。
+6. 周期扫描只挂接尚未归属的顶层会话；已属于本机其他工作区的会话不移动。子代理由父会话按 lineage 显示，不单独挂为工作区顶层成员。
 
 `workspaceRegistry` 的成员关系和归档/置顶状态是每台机器的本地状态，不写入同步目录。不同机器可以各自归档或置顶，不会互相覆盖。
 

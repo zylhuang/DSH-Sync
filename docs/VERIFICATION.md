@@ -2,7 +2,7 @@
 
 验证时间：2027-01-01（Asia/Shanghai）
 
-环境：Windows，DSH Desktop `0.4.0-rc.2`，`desktop` profile，插件 `dsh-workspace-sync@0.1.1`（前一轮功能验证时为 0.1.0，附件直接存储与修复工具验证在 0.1.1 源码上完成）。
+环境：Windows，DSH Desktop `0.4.0-rc.2`，`desktop` profile，插件 `dsh-workspace-sync@0.1.2`（前几轮功能验证分别在 0.1.0/0.1.1 源码上完成）。
 
 ## 已通过
 
@@ -63,3 +63,13 @@
 - 随后 `tools/repair-session.mjs --apply` 备份原文件到本机 `~/.dsh/workspace-sync/repairs/` 并原子替换；对实际同步目录再次用官方后端打开：`STAT current`，`OPEN_OK events=220, first=permission/preset, last=turn/end, lastSeq=219`。
 - 修复前的原始压缩文件备份 SHA-256：`7732b040e5deb0aa5df9d7330a691fb7ddad0e23ea33aa7beddfdb2f6b3d91c4`；修复后：`d0fbed084597b27f476571436c81eccd6500c296a29993333fd39e85f1448fdd`。
 - 本次修复说明：孤立迟到工具结果没有对应的持久化 `tool/call`，无法作为合法工具结果展示，因此被替换为惰性标记；其余正文、后续步骤和最终 `turn/end` 保留。此实例验证了修复算法和官方后端可读性；真实桌面 UI 的人工点开确认仍需在刷新后查看，真实双机 SeaFile 回传也不在自动测试范围内。
+
+## 2027-01-01 12:32 工作区运行时索引修复（0.1.2）
+
+- 现象：`Hive` 的 `workspace.json` 成员记录已包含 2 个会话，官方 JSONL 后端 `list()` 能列出这两个会话、`open()` 也通过；但侧栏工作区为空白，且之前 Hive 会话出现得比其他会话慢。
+- 只读核对 DSH 源码链路：`ApiSessionList.list()` → `sessionQuery.listSessions()` → `sessionPersistence.list()` 取出会话头；`WorkspaceRegistry` 在自身启动时一次性把该列表放入私有内存 `headers` 索引；`Workspace.sessionIds` getter 只返回同时存在于持久化成员记录和内存 `headers` 的 id。我们的插件晚于 WorkspaceRegistry 启动，因此启动索引时还没有项目后端，磁盘登记的 Hive 会话被运行时过滤掉。
+- 另一根因：`Workspace.attachSession(id)` 仅在成员记录**不包含** id 时才调用 `readSessionHeader()`。对已经写入 `workspace.json` 但运行时未索引的同步会话，直接 attach 不会补索引，导致界面一直空白；此前偶尔能显示，是新建成员时意外走了这条索引刷新路径，所以表现不稳定且需等定时扫描。
+- 修复：Router 在 `install()` 中 await 首次 reconciliation；发现“成员记录存在但 `workspace.sessionIds` 不包含”时，使用公开 API `detachSession` → `attachSession` 强制原生 `readSessionHeader()` 重建索引。首个会话会一次索引所有后端会话头；随后运行中同步的新会话直接 `attachSession` 触发索引。`list()` 并行读取项目后端，并在发现未索引项目会话时立即调度 reconciliation；status 增加 `visibleSessions`、`reindexedSessions`、`lastListMs`。
+- 新增集成测试 `refreshes the workspace runtime header index for pre-accounted synced sessions`：模拟真实 WorkspaceRegistry 的持久成员记录/内存索引分离行为，修复前 `sessionIds=[]`，`SyncRouter.install()` 后变为 `[id]`，官方后端 list 也包含会话。全套共 16 项测试通过（core 6、repair 3、remap 4、integration 3）。
+- 在正在运行的 Desktop Host 重载插件后实测日志：`reindexed synced session session-72591464-... in workspace "Hive"`、`attached synced session session-f36f24d1-... in workspace "Hive"`，`installed: 9 workspaces, 2 workspace session stores mounted`。状态：`reindexedSessions = 1`、`reconciledAttachments = 1`、`errors = 0`；Hive 的运行时 `visibleSessions = 2`，`listCalls = 1` 时 `lastListMs = 4 ms`（本机实测）。
+- 已用真实运行态数据核对 Hive 两个日志均通过官方后端校验：空会话 3 个事件，修复后的会话 221 个事件、最后 `session/end-seed`。仍无法用桌面截图自动确认侧栏像素显示（CUA 授权限制）；运行时成员数、插件日志和官方列表均已确认。

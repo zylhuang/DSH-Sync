@@ -354,3 +354,102 @@ test('attachments are written directly to the workspace and never copied to DSH_
     await rm(base, { recursive: true, force: true })
   }
 })
+
+test('refreshes the workspace runtime header index for pre-accounted synced sessions', { skip }, async () => {
+  const base = await mkdtemp(join(tmpdir(), 'dsh-sync-index-'))
+  const work = join(base, 'SyncedProject')
+  const central = join(base, 'central')
+  await mkdir(work, { recursive: true })
+  await mkdir(central, { recursive: true })
+  const id = 'session-pre-accounted-unindexed'
+  const header = { version: 4, id, createdAt: Date.now(), cwd: work, isSeeded: false, agentPreset: 'standard' }
+  let seedCtx
+  let ctx
+  try {
+    // Materialize a native log in the workspace as if SeaFile had delivered it.
+    seedCtx = await makeContext()
+    await seedCtx.plugin(jsonl, { root: join(work, '.dsh', 'sessions') }).await()
+    const seed = await seedCtx.sessionPersistence.create(header)
+    await seed.append([{ type: 'turn/start', seq: 0, time: Date.now(), data: { turn: 1 } }])
+    await seed.flush()
+    await seed.close()
+    await stopContext(seedCtx)
+    seedCtx = undefined
+
+    ctx = await makeContext()
+    await ctx.plugin(jsonl, { root: central }).await()
+    class IndexedWorkspaceRegistry extends cordis.Service {
+      static inject = ['sessionPersistence']
+      constructor(ctx) {
+        super(ctx, 'workspaceRegistry')
+        this.recordIds = [id]
+        this.indexed = new Set()
+        const registry = this
+        this.environments = {
+          get: environmentId => environmentId === 'env-1' ? { id: 'env-1', resources: [{ kind: 'dir', path: work }] } : undefined,
+          mainDirectory: environmentId => {
+            if (environmentId !== 'env-1') throw new Error('unknown environment')
+            return work
+          },
+        }
+        this.entity = {
+          id: 'workspace-1',
+          title: 'Synced',
+          defaultEnvironmentId: 'env-1',
+          get sessionIds() {
+            return registry.recordIds.filter(value => registry.indexed.has(value))
+          },
+          accounts(sessionId) {
+            return registry.recordIds.includes(sessionId)
+          },
+          async attachSession(sessionId) {
+            // Matches upstream Workspace.attachSession: it only calls
+            // readSessionHeader when the durable account does not contain the id.
+            if (!registry.recordIds.includes(sessionId)) await registry.readSessionHeader(sessionId)
+            if (!registry.recordIds.includes(sessionId)) registry.recordIds.unshift(sessionId)
+          },
+          async detachSession(sessionId) {
+            registry.recordIds = registry.recordIds.filter(value => value !== sessionId)
+          },
+        }
+      }
+      async readSessionHeader(sessionId) {
+        if (this.indexed.has(sessionId)) return
+        // Mirrors WorkspaceRegistry.readSessionHeader: index the whole stored
+        // listing, then require the requested id to be present.
+        for (const snapshot of await this.ctx.sessionPersistence.list()) this.indexed.add(snapshot.header.id)
+        if (!this.indexed.has(sessionId)) throw new Error(`no such session ${sessionId}`)
+      }
+      list() {
+        return [this.entity]
+      }
+      get(workspaceId) {
+        return workspaceId === this.entity.id ? this.entity : undefined
+      }
+      resolveBySession(sessionId) {
+        return this.recordIds.includes(sessionId) ? this.entity : undefined
+      }
+    }
+    await ctx.plugin(IndexedWorkspaceRegistry).await()
+    const registry = ctx.workspaceRegistry
+    assert.equal(registry.resolveBySession(id), registry.entity, 'the persisted account exists')
+    assert.deepEqual(registry.entity.sessionIds, [], 'but startup built its header index without the workspace backend')
+
+    const service = ctx.sessionPersistence
+    const router = new SyncRouter(ctx, { jsonl, seam, service, config: { scanIntervalMs: 60000 }, log: logger })
+    await router.install()
+    assert.deepEqual(registry.entity.sessionIds, [id])
+    assert.equal(registry.indexed.has(id), true)
+    assert.ok(router.stats.reindexedSessions >= 1)
+    const listed = await service.list()
+    assert.equal(listed.some(snapshot => String(snapshot.header.id) === id), true)
+    assert.ok(router.stats.lastListMs >= 0)
+    router.restore()
+    await stopContext(ctx)
+    ctx = undefined
+  } finally {
+    if (seedCtx !== undefined) await stopContext(seedCtx)
+    if (ctx !== undefined) await stopContext(ctx)
+    await rm(base, { recursive: true, force: true })
+  }
+})

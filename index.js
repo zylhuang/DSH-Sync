@@ -73,7 +73,7 @@ export async function apply(ctx, rawConfig = {}) {
   let status = () => ({
     generatedAt: new Date().toISOString(),
     plugin: 'dsh-workspace-sync',
-    version: '0.1.1',
+    version: '0.1.2',
     dsh: '0.4.0-rc.2',
     router: router.status(),
     attachments: attachments.status(),
