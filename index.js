@@ -1,9 +1,8 @@
-import { createRequire } from 'node:module'
 import { homedir } from 'node:os'
 import { join } from 'node:path'
-import { pathToFileURL } from 'node:url'
 import { AttachmentSync } from './lib/attachments.js'
 import { createLog, writeStatus } from './lib/input.js'
+import { officialModuleUrl } from './lib/official.js'
 import { OfficeOutputsSync } from './lib/office.js'
 import { installCwdRemap } from './lib/remap.js'
 import { SyncRouter } from './lib/router.js'
@@ -18,19 +17,7 @@ const ATTACHMENTS_PACKAGE = '@deepseek-ai/dsh-attachment-local'
 const SPILL_PACKAGE = '@deepseek-ai/dsh-spill-local'
 
 function packageUrl(specifier) {
-  const anchors = []
-  if (typeof process.env.DSH_INSTALL_DIR === 'string' && process.env.DSH_INSTALL_DIR !== '') {
-    anchors.push(join(process.env.DSH_INSTALL_DIR, 'package.json'))
-  }
-  if (typeof process.argv[1] === 'string') anchors.push(process.argv[1])
-  if (typeof process.argv[0] === 'string') anchors.push(process.argv[0])
-  for (const anchor of anchors) {
-    try {
-      const require = createRequire(anchor)
-      return pathToFileURL(require.resolve(specifier)).href
-    } catch {}
-  }
-  throw new Error(`workspace-sync: cannot resolve ${specifier} from the running DSH installation`)
+  return officialModuleUrl(specifier)
 }
 
 function providerBaseClass(service) {
@@ -85,7 +72,7 @@ export async function apply(ctx, rawConfig = {}) {
   let status = () => ({
     generatedAt: new Date().toISOString(),
     plugin: 'dsh-workspace-sync',
-    version: '0.3.0',
+    version: '0.3.1',
     dsh: '0.4.0-rc.2',
     router: router.status(),
     attachments: attachments.status(),

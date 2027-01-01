@@ -2,17 +2,18 @@
 
 验证时间：2027-01-01（Asia/Shanghai）
 
-环境：Windows，DSH Desktop `0.4.0-rc.2`，`desktop` profile，插件 `dsh-workspace-sync@0.3.0`（前几轮功能验证分别在 0.1.0/0.1.1/0.1.2/0.2.0 源码上完成）。
+环境：Windows 为主（DSH Desktop `0.4.0-rc.2`，`desktop` profile），另在 Ubuntu 24.04 容器中只读检查了 npm 全局安装的 DSH Web profile；插件 `dsh-workspace-sync@0.3.1`（前几轮功能验证分别在 0.1.0/0.1.1/0.1.2/0.2.0/0.3.0 源码上完成）。
 
 ## 已通过
 
 ### 1. 语法与纯函数测试
 
-- `index.js`、`lib/core.js`、`lib/migration.js`、`lib/router.js`、`lib/attachments.js`、`lib/runtime.js`、`lib/office.js`、`lib/repair.js`、`lib/remap.js`、`lib/input.js`、`tools/migrate-session.mjs`、`tools/repair-session.mjs` 全部通过 `node --check`。
+- `index.js`、`lib/core.js`、`lib/migration.js`、`lib/official.js`、`lib/router.js`、`lib/attachments.js`、`lib/runtime.js`、`lib/office.js`、`lib/repair.js`、`lib/remap.js`、`lib/input.js`、`tools/migrate-session.mjs`、`tools/repair-session.mjs` 全部通过 `node --check`。
 - `test/core.test.mjs`：7 项通过。覆盖工作区路径、spill 会话目录哈希、最长前缀匹配、跨机 cwd 映射、附件引用分类与非法文件名拒绝、官方内容寻址路径。
 - `test/remap.test.mjs`：4 项通过。覆盖 `agent/created` 将缺失的异地 cwd 映射为本机工作区、保留存在的相对子目录、已有目录不修改、失败时明确拒绝。
 - `test/runtime.test.mjs`：3 项通过。使用官方 `LocalSpillStore`、`LocalSubprocessRuntime`、`LocalAttachmentStore` 与 `OfficeKit` 验证工作区运行期文件、回退与恢复。
 - `test/migration.test.mjs`：5 项通过。覆盖会话树（含后代）选择、官方附件对象路径识别、`attachmentId` 提取、共享/独占附件划分、迁移 CLI 参数与 dry-run 默认。
+- `test/official.test.mjs`：2 项通过。覆盖从 `DSH_INSTALL_DIR`、启动脚本 `argv[1]` 及其真实路径构建官方模块解析锚点，以及通过符号链接启动路径解析嵌套官方包。
 
 ### 2. 官方组件集成测试
 
@@ -109,3 +110,13 @@
 - 最终重载：升级到 0.3.0 后通过 `plugin_manager` 重新启用 `include:workspace-sync`，状态报告 `version=0.3.0`、`router.installed=true`、`router.errors=0`；插件日志显示已挂载 3 个工作区会话存储，目标工作区仍为 `mounted=true`、`knownSessions=2`、`visibleSessions=5`，`liveSessions` 仍不包含两个迁移目标。
 - 未在桌面 UI 中实际点开这两个迁移后的会话，以免把 cold 会话转为 live；UI 打开验证留给实际使用。服务层官方后端打开、哈希校验、插件挂载计数已完成。该工作区的 3 个未迁移会话仍使用中央存储。
 - 当前全套测试 **25 项通过**：core 7、repair 3、remap 4、migration 5、runtime 3、integration 3。迁移备份保留在 `~/.dsh/workspace-sync/migrations/2027-01-01T08-01-31-005Z`；确认无误后可自行清理。
+
+## 2027-01-01 20:09 npm 安装的 Linux DSH 模块解析修复（0.3.1）
+
+- 环境：Ubuntu 24.04 容器、内核 6.12.85，DSH `0.4.0-rc.2` 通过 npm 全局安装在 `/usr/local/lib/node_modules/@deepseek-ai/dsh`，Node `v24.24.0`；运行的是 `dsh web --no-open --port 3080 ...`，profile 为 `web`。
+- 只读核对安装：`web` profile 通过插件管理器从 GitHub 安装了 `dsh-workspace-sync@0.3.0`；锁文件解析为提交 `4777f1d9f849499e0972ebe75e28b336d04a185a`，安装目录、包清单和 `cordis.patch.yml` 均存在。插件声明的 `engines.dsh: ^0.4.0-rc.2` 与运行中的 `0.4.0-rc.2` 兼容。
+- 重启提示：UI 中的“已安装，请重启 DSH 加载它……解析到了另一个目录……”对应插件管理器的 `installDoneRestart` + `restartReasonPackageMoved`，属于 `restart-required` 提示，不是安装失败或平台不兼容。当前 DSH 进程启动于 2026-12-14，早于本次安装，且尚无本机 `workspace-sync/status.json`，说明插件尚未被运行中的 Host 加载；未重启/重载该 DSH 进程。
+- 发现的兼容问题：npm 安装的 DSH CLI 进程环境没有 `DSH_INSTALL_DIR`，`process.argv[1]` 是符号链接 `/usr/local/bin/dsh`。原 `packageUrl()` 从该链接路径调用 `createRequire().resolve()`，只能看到 `/usr/local/bin` 及其祖先，不能看到包内嵌套的 `/usr/local/lib/node_modules/@deepseek-ai/dsh/node_modules/@deepseek-ai/*`。用捕获的 argv/env 只读调用已安装插件的 `apply` 时，实际记录到 `cannot load the official JSONL backend modules: ... cannot resolve @deepseek-ai/dsh-session-persistence from the running DSH installation`；因此只重启不修复时，插件仍不会启用存储路由。
+- 修复：新增 `lib/official.js`，在 `DSH_INSTALL_DIR` 之外，将 `argv[1]`、`argv[0]` 及其 realpath 加入官方模块解析锚点；`index.js` 改用它。`/usr/local/bin/dsh` 的 realpath 为包内 `lib/bin.js`，从该真实路径已核对能解析 `dsh-session-persistence`、`dsh-session-persistence-jsonl`、`dsh-attachment-local`、`dsh-spill-local` 四个官方模块。
+- 本地验证：新增 `test/official.test.mjs` 2 项，覆盖锚点顺序/真实路径，以及从符号链接启动路径解析嵌套包；13 个源文件通过 `node --check`；全套测试 **27 项通过**：core 7、repair 3、remap 4、migration 5、official 2、runtime 3、integration 3。
+- 限制：只对 Linux 服务器做了只读检查和模块解析验证，没有修改该服务器的文件、profile、运行进程或会话，也没有重启 DSH。0.3.1 的完整 Host 加载和 Linux 端到端行为需在更新安装并重启后确认；跨 Windows/Linux 的双机同步尚未做真实 SeaFile 验证。

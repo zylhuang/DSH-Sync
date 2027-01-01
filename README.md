@@ -1,6 +1,6 @@
 # DSH Workspace Sync
 
-DSH `0.4.0-rc.2` 的 Host-only 插件：把**原生会话日志**、**会话引用的附件**和**会话运行期自动产生的文件**保存在各自工作区的 `.dsh` 中，并支持通过 SeaFile 等在两台路径不同的 Windows 电脑之间同步、挂接与续聊。
+DSH `0.4.0-rc.2` 的 Host-only 插件：把**原生会话日志**、**会话引用的附件**和**会话运行期自动产生的文件**保存在各自工作区的 `.dsh` 中，并支持通过 SeaFile 等在多台路径不同的电脑之间同步、挂接与续聊。当前自动化端到端验证以 Windows 为主，Linux 的 npm CLI 模块解析及待验证项见 [docs/VERIFICATION.md](docs/VERIFICATION.md)。
 
 ## 功能
 
@@ -21,6 +21,8 @@ DSH `0.4.0-rc.2` 的 Host-only 插件：把**原生会话日志**、**会话引�
 ```
 
 或让代理调用 `plugin_manager install_bundle`，目标为同一绝对路径。本包是纯 JavaScript ESM，无构建步骤、无额外 npm 依赖；官方 `@deepseek-ai/*` 包从正在运行的 DSH 安装中解析。
+
+本包适用于 DSH Desktop，也适用于通过 npm 全局安装的 CLI/Web 版（包括 Linux）。0.3.1 起，即使 CLI 的启动脚本是符号链接（如 `/usr/local/bin/dsh`），也会通过它的真实路径找到 DSH 安装中的官方模块；插件运行逻辑不依赖 Electron。
 
 安装后确认插件 `workspace-sync` 启用。每台需要共享会话的电脑都安装本插件。
 

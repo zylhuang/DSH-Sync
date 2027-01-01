@@ -6,7 +6,7 @@
 
 1. 新会话的原生日志写入会话所属工作区内的 `.dsh/sessions`，仍然是 DSH 官方 JSONL 后端写出的原生 `session.v4.jsonl.zstd`，不是导出件或镜像。
 2. 会话实际引用的附件同步保存在同一工作区的 `.dsh/attachments/v1` 中。
-3. 工作区由 SeaFile 等文件同步工具在两台 Windows 电脑间同步；两边 Windows 用户名、盘符或目录前缀不同。两台电脑都安装本插件，且不同时运行 DSH。
+3. 工作区由 SeaFile 等文件同步工具在两台路径不同的电脑间同步；两边用户名、盘符或目录前缀可以不同。两台电脑都安装本插件，且不同时运行 DSH。当前自动化端到端验证以 Windows 为主，Linux 的验证状态见 `docs/VERIFICATION.md`。
 4. 电脑 B 启动或运行中收到 A 的会话日志后，自动发现该会话，把会话 ID 挂接到 B 本机对应的工作区下。
 5. B 打开 A 的会话时，不修改会话头，不改写历史记录；通过 DSH 正式的工作目录变更接口，把该会话的有效工作目录切到 B 本机的工作区目录，使文件、命令、检索工具在新电脑上正常工作。
 6. 工作区会话运行期自动产生的工具 spill、子进程完整输出、图片请求缓存与 Office 转换输出也落在所属工作区的 `.dsh`，不散落在 `%TEMP%` 或用户目录。
@@ -57,7 +57,8 @@
 - `lib/runtime.js`：工具 spill 与子进程完整输出的工作区路由。复用官方 `dsh-spill-local` 写入器，并在同步 `spawn()` 期间为官方 `dsh-subprocess-local` 选择该会话的 spill 目录。
 - `lib/office.js`：把官方 OfficeKit 的 `outputs` 路由为每工作区一个官方 `OutputStore`，保留官方保留期、字节预算、会话释放与卸载清理语义。
 - `lib/migration.js`：迁移的纯函数辅助（会话树选择、附件引用识别与共享/独占划分）。
-- `lib/input.js`：模块装载、日志、状态文件等辅助。
+- `lib/official.js`：从运行中的 DSH 安装解析官方模块；除 `DSH_INSTALL_DIR` 外，也尝试启动脚本 `argv[1]`/`argv[0]` 的真实路径，以支持 npm 全局安装的 CLI。
+- `lib/input.js`：日志、状态文件等辅助。
 - `index.js`：Cordis 插件入口，等待所有依赖就绪后初始化并安装清理函数。
 - `tools/migrate-session.mjs`：显式迁移旧中心会话到工作区存储的工具（默认 dry-run）。
 - `tools/repair-session.mjs`：已知 false-interrupted-closer 损坏的离线修复工具（默认 dry-run）。

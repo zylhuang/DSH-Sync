@@ -1,6 +1,6 @@
 # DSH 会话运行期文件审计
 
-审计对象：DSH Desktop `0.4.0-rc.2`（Windows，`desktop` profile），以及本插件 `dsh-workspace-sync@0.3.0`（相比 `0.2.0` 增加显式迁移工具和 `liveSessions` 诊断，运行期文件布局未变）。
+审计对象：DSH `0.4.0-rc.2`（Windows Desktop `desktop` profile，以及通过 npm 安装的 Linux CLI/Web），以及本插件 `dsh-workspace-sync@0.3.1`（0.3.0 增加显式迁移工具和 `liveSessions` 诊断，0.3.1 修复 npm 安装 CLI 的官方模块解析；运行期文件布局未变）。
 
 判断标准：
 

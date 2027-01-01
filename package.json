@@ -1,6 +1,6 @@
 {
   "name": "dsh-workspace-sync",
-  "version": "0.3.0",
+  "version": "0.3.1",
   "private": true,
   "type": "module",
   "description": "Store native DSH session logs, referenced attachments, and session-owned runtime files inside synced workspace directories, with cross-machine attachment and cwd remapping.",
@@ -8,7 +8,7 @@
   "author": "zylhuang",
   "main": "./index.js",
   "scripts": {
-    "test": "node --test test/core.test.mjs test/repair.test.mjs test/remap.test.mjs test/migration.test.mjs test/runtime.test.mjs test/integration.test.mjs"
+    "test": "node --test test/core.test.mjs test/repair.test.mjs test/remap.test.mjs test/migration.test.mjs test/official.test.mjs test/runtime.test.mjs test/integration.test.mjs"
   },
   "exports": {
     ".": "./index.js",
