@@ -12,10 +12,10 @@ DSH `0.4.0-rc.2` 的 Host-only 插件：把**原生会话日志**和**会话引�
 
 ## 安装
 
-在 DSH 的 Plugins 页面添加本地插件目录：
+在 DSH 的 Plugins 页面添加本地插件目录（把下面的占位路径替换为本仓库在本机的绝对路径）：
 
 ```text
-C:\Users\webber\webber\我的资料库\DEV\DSH-Sync
+<本仓库所在目录>\DSH-Sync
 ```
 
 或让代理调用 `plugin_manager install_bundle`，目标为同一绝对路径。本包是纯 JavaScript ESM，无构建步骤、无额外 npm 依赖；官方 `@deepseek-ai/*` 包从正在运行的 DSH 安装中解析。

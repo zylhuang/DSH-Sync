@@ -5,7 +5,7 @@
   "type": "module",
   "description": "Store native DSH session logs and referenced attachments inside synced workspace directories, with cross-machine workspace attachment and cwd remapping.",
   "license": "MIT",
-  "author": "webber",
+  "author": "zylhuang",
   "main": "./index.js",
   "scripts": {
     "test": "node --test test/core.test.mjs test/remap.test.mjs test/integration.test.mjs"

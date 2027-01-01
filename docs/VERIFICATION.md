@@ -38,10 +38,10 @@
 在运行中的 Host 内执行一次临时冒烟测试（测试入口在提交前已移除）：
 
 - `sessionPersistence.create(header)` 对 `Desktop` 工作区被路由到工作区后端，未落到集中根。
-- 写入一个 `turn/start` 事件并 flush 后，文件实际物化在 `C:\Users\webber\Desktop\.dsh\sessions\--C-Users-webber-Desktop--\session-workspace-sync-direct-.../session.v4.jsonl.zstd`。
+- 写入一个 `turn/start` 事件并 flush 后，文件实际物化在 `<用户目录>\Desktop\.dsh\sessions\--C-Users-<用户名>-Desktop--\session-workspace-sync-direct-.../session.v4.jsonl.zstd`。
 - 该会话被 reconciliation 自动挂接到本机 `Desktop` 工作区。
-- 在运行中的真实附件服务上执行一次会话上下文写入：会话专属的官方 `LocalAttachmentStore` 被挂载到 `C:\Users\webber\Desktop\.dsh\attachments\v1`。
-- 写入结果：工作区 `files/.../native.txt` 与 `file-objects/...` 均存在；同一摘要对应的 `C:\Users\webber\.dsh\attachments\v1\files\...` 与 `file-objects\...` 均不存在。
+- 在运行中的真实附件服务上执行一次会话上下文写入：会话专属的官方 `LocalAttachmentStore` 被挂载到 `<用户目录>\Desktop\.dsh\attachments\v1`。
+- 写入结果：工作区 `files/.../native.txt` 与 `file-objects/...` 均存在；同一摘要对应的 `<用户目录>\.dsh\attachments\v1\files\...` 与 `file-objects\...` 均不存在。
 - 附件计数：`workspaceWrites = 1, centralWrites = 0, workspaceStoresMounted = 1, mountFallbacks = 0`；`fileUploadsPatched = true`；路由器错误数为 0。
 - 测试会话已通过路由的 `reserveDeletion` 删除；测试附件文件已清理；用户目录没有残留测试附件对象。
 

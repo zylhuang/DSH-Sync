@@ -16,7 +16,7 @@
 ### 2.1 原生会话日志
 
 - 当前桌面的 `sessionPersistence` 是官方 `@deepseek-ai/dsh-session-persistence-jsonl` 后端。
-- 官方 base bundle 将它配置为 `root: dshHomePath('sessions')`，即单个 Host 共用一个根，本机默认为 `C:\Users\webber\.dsh\sessions`。
+- 官方 base bundle 将它配置为 `root: dshHomePath('sessions')`，即单个 Host 共用一个根，本机默认为 `%USERPROFILE%\.dsh\sessions`。
 - 磁盘布局为 `<root>/<按 header.cwd 编码的项目目录>/<会话目录>/session.v4.jsonl.zstd`。
 - `SessionHeader.cwd` 是会话创建时的绝对工作目录，属于不可变会话头；后续有效工作目录由 `workspace-root/change` 事件和 `workingDirectory` projection 表达。
 - 官方后端按 id 查日志、按 header.cwd 和 id 推导写入路径。只要物理文件位于当前挂载后端的 root 下，header.cwd 来自另一台电脑也仍可读取和追加；文件里的 `cwd` 字符串不会影响格式解码。
