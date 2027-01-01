@@ -2,7 +2,7 @@
 
 验证时间：2027-01-01（Asia/Shanghai）
 
-环境：Windows，DSH Desktop `0.4.0-rc.2`，`desktop` profile，插件 `dsh-workspace-sync@0.1.0`。
+环境：Windows，DSH Desktop `0.4.0-rc.2`，`desktop` profile，插件 `dsh-workspace-sync@0.1.1`（前一轮功能验证时为 0.1.0，附件直接存储与修复工具验证在 0.1.1 源码上完成）。
 
 ## 已通过
 
@@ -52,3 +52,14 @@
 - Agent 工具通过 `agents.currentInitiator()` 归因到当前会话的分支没有由真实工具调用单独覆盖；代码在无会话上下文时保守回退旧集中库。
 - 插件图标/描述详情页没有做可视截图核验（桌面自动化授权超时）。已检查 locale、SVG 尺寸/内容和清单导出；视觉渲染未验证。
 - 没有真实打开一台来自另一台电脑的会话由真实 Agent 发消息。`agent/created` 重映射由单元测试覆盖；正式 `workingDirectory.set` 调用使用已激活的官方服务接口，仍建议首次双机使用时先发一条简单消息确认。
+
+## 2027-01-01 实际双机同步样本修复
+
+- 用户从另一台电脑同步到 `Hive\.dsh\sessions` 的会话 `session-f36f24d1-41db-461e-b680-1ea2a543e001` 加载报错：`SessionFormatError: tool/result does not match an open turn and step`。
+- 只读解压分析：220 条事件 seq 0–219 连续、Zstandard 数据可完整解压，不存在位翻转或截断；但事件流在 seq 109–113 出现 `step/end(step 13)`、`turn/end { interrupted }`、无 `inherited` 的 `session/end-seed`，随后是未登记 `tool/call` 的 job settled 和 `tool/result`，之后同一 turn 1 的 step 14–25 继续执行并正常结束。
+- 这是原生格式里的轮次/步骤关系损坏，不是 cwd 绝对路径或附件存储问题，也不是本插件的路由层追加的事件。其形状与“源端仍在写时另一写入者插入崩溃恢复收尾，原进程继续写迟到结果”的时序交叠一致。
+- 离线修复计划：把 false closers 与孤立 job/result 共 5 个事件替换为惰性 `session/end-seed` 标记，所有真实事件保持；事件总数仍为 220，seq 不变。
+- 先在临时目录用官方 `Cordis` + `dsh-session-persistence-jsonl` 打开验证：`STAT formatStatus=current`，`OPEN_OK events=220`。
+- 随后 `tools/repair-session.mjs --apply` 备份原文件到本机 `~/.dsh/workspace-sync/repairs/` 并原子替换；对实际同步目录再次用官方后端打开：`STAT current`，`OPEN_OK events=220, first=permission/preset, last=turn/end, lastSeq=219`。
+- 修复前的原始压缩文件备份 SHA-256：`7732b040e5deb0aa5df9d7330a691fb7ddad0e23ea33aa7beddfdb2f6b3d91c4`；修复后：`d0fbed084597b27f476571436c81eccd6500c296a29993333fd39e85f1448fdd`。
+- 本次修复说明：孤立迟到工具结果没有对应的持久化 `tool/call`，无法作为合法工具结果展示，因此被替换为惰性标记；其余正文、后续步骤和最终 `turn/end` 保留。此实例验证了修复算法和官方后端可读性；真实桌面 UI 的人工点开确认仍需在刷新后查看，真实双机 SeaFile 回传也不在自动测试范围内。

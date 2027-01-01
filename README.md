@@ -27,7 +27,7 @@ DSH `0.4.0-rc.2` 的 Host-only 插件：把**原生会话日志**和**会话引�
 1. 两端 DSH 版本相同（本版针对 `0.4.0-rc.2`），插件版本相同。
 2. 两端都已在本机 DSH 注册各自的工作区目录；B 的目录可以位于不同的用户名、盘符或路径。
 3. SeaFile 同步完整工作区，包括 `.dsh`。
-4. 不同时在两端运行 DSH；切换到另一台前等待日志/附件传输完成。
+4. 不同时在两端运行 DSH；切换到另一台前**完全退出**源电脑的 DSH（关闭窗口不等于退出，检查托盘/进程），等待 SeaFile 显示同步完成后再在另一台打开会话。不要在源会话仍有工具/命令在运行时切换电脑。
 
 ## 配置
 
@@ -49,6 +49,29 @@ DSH `0.4.0-rc.2` 的 Host-only 插件：把**原生会话日志**和**会话引�
 - 本机日志：`~/.dsh/workspace-sync/plugin.log`。
 - 停用插件后新会话回到官方集中存储；已经写入工作区的文件不会被删除，但需重新启用插件才能在 DSH 中继续列出它们。
 - 不要手动移动正在写入的会话日志。迁移旧会话请先退出 DSH，并另行备份。
+
+### 修复“false interrupted closer”损坏日志
+
+如果打开同步来的会话时报错类似：
+
+```text
+stored log is corrupt: SessionFormatError: tool/result does not match an open turn and step
+```
+
+并且该日志是在源端仍运行时就开始同步/恢复，可能发生了两个写入时序交叠：DSH 的崩溃恢复把 `interrupted` 收尾事件插入到一个仍在继续执行的 turn 中间，随后迟到的 job/result 又落入了关闭后的 turn。这是日志事件流自身的结构损坏，不是路径映射失败。
+
+本仓库提供离线修复工具，仅识别这种特定模式，其它损坏会拒绝处理。先完全退出两台电脑上的 DSH 并等 SeaFile 同步稳定，然后在拥有该文件的电脑上运行：
+
+```powershell
+# 默认 dry-run：只读取、生成临时修复副本并用官方后端验证，不改原文件
+$env:ELECTRON_RUN_AS_NODE = '1'
+& "$env:DSH_NODE_EXECUTABLE" .\tools\repair-session.mjs "<会话的绝对路径>\session.v4.jsonl.zstd"
+
+# 验证通过后应用；会先备份到 ~/.dsh/workspace-sync/repairs/
+& "$env:DSH_NODE_EXECUTABLE" .\tools\repair-session.mjs "<会话的绝对路径>\session.v4.jsonl.zstd" --apply
+```
+
+工具把错误的恢复收尾、无来源的孤立 job/result 替换为不参与轮次结构的惰性 `session/end-seed` 标记；所有真实消息、已登记工具调用与后续步骤保持原样，事件总数和 seq 不变，最终由官方 JSONL 后端重新打开验证。被替换的孤立工具结果本身没有对应的持久化 `tool/call`，无法成为合法工具结果，原文件完整保存在本机备份目录供回滚。修复后的文件会被 SeaFile 同步回另一台电脑；如果源电脑上的旧 DSH 仍在写，先不要启动它。
 
 ## 限制
 
