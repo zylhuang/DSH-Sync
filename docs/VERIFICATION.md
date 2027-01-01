@@ -2,16 +2,17 @@
 
 验证时间：2027-01-01（Asia/Shanghai）
 
-环境：Windows，DSH Desktop `0.4.0-rc.2`，`desktop` profile，插件 `dsh-workspace-sync@0.2.0`（前几轮功能验证分别在 0.1.0/0.1.1/0.1.2 源码上完成）。
+环境：Windows，DSH Desktop `0.4.0-rc.2`，`desktop` profile，插件 `dsh-workspace-sync@0.3.0`（前几轮功能验证分别在 0.1.0/0.1.1/0.1.2/0.2.0 源码上完成）。
 
 ## 已通过
 
 ### 1. 语法与纯函数测试
 
-- `index.js`、`lib/core.js`、`lib/router.js`、`lib/attachments.js`、`lib/runtime.js`、`lib/office.js`、`lib/remap.js`、`lib/input.js` 全部通过 `node --check`。
+- `index.js`、`lib/core.js`、`lib/migration.js`、`lib/router.js`、`lib/attachments.js`、`lib/runtime.js`、`lib/office.js`、`lib/repair.js`、`lib/remap.js`、`lib/input.js`、`tools/migrate-session.mjs`、`tools/repair-session.mjs` 全部通过 `node --check`。
 - `test/core.test.mjs`：7 项通过。覆盖工作区路径、spill 会话目录哈希、最长前缀匹配、跨机 cwd 映射、附件引用分类与非法文件名拒绝、官方内容寻址路径。
 - `test/remap.test.mjs`：4 项通过。覆盖 `agent/created` 将缺失的异地 cwd 映射为本机工作区、保留存在的相对子目录、已有目录不修改、失败时明确拒绝。
 - `test/runtime.test.mjs`：3 项通过。使用官方 `LocalSpillStore`、`LocalSubprocessRuntime`、`LocalAttachmentStore` 与 `OfficeKit` 验证工作区运行期文件、回退与恢复。
+- `test/migration.test.mjs`：5 项通过。覆盖会话树（含后代）选择、官方附件对象路径识别、`attachmentId` 提取、共享/独占附件划分、迁移 CLI 参数与 dry-run 默认。
 
 ### 2. 官方组件集成测试
 
@@ -94,3 +95,17 @@
 - 附件集成测试新增请求图缓存断言：写入/读取不触碰 `DSH_HOME/attachments`，8×8 PNG 的 2×2 请求版本只出现在 `工作区/.dsh/cache/attachments/request-images`，旧注册表缓存根在复用时被纠正，`DSH_HOME/cache/attachments` 不生成。
 - 在正在运行的 Desktop Host 重载 0.2.0 后状态：`runtime.installed = true`、`runtime.spillStorePatched = true`、`runtime.subprocessPatched = true`、`officeOutputs.installed = true`，三组错误计数均为 0，`router.installed = true`、`router.errors = 0`；Hive `visibleSessions = 2`、Desktop `visibleSessions = 11`。插件日志仅出现正常的 unload/install、Hive 会话重新挂接，无运行时路由警告。
 - 未在真实工作区会话中故意制造超大工具输出或 Office 转换来留下测试文件；这条路径由真实官方组件集成测试和运行 Host 的补丁安装状态共同验证。没有第二台真实电脑，跨机真实 SeaFile 传输仍沿用既有前提。
+
+## 2027-01-01 16:06 显式迁移旧会话到工作区（0.3.0）
+
+- 目标：工作区标题为“中医院无线”的两个有标题且未归档的会话：“OLT、核心交换机配置”（`session-2708…`，17,698 个事件，20,341,515 字节）和“ONU、设备配置”（`session-6df…`，46,105 个事件，39,492,658 字节）。同工作区另有 3 个成员未迁移：一个 396 字节空占位会话和两个已归档会话。
+- 在线检查：迁移前 `workspace-sync` 状态（新增 `liveSessions` 字段）显示 Host 活跃会话为当前会话和两个 Hive 会话；两个目标均 `live=false`。中央后端 `list` 与工作区日志核对确认目标没有后代子会话。
+- 附件范围：两个日志共引用 143 个附件哈希，全部位于中央 `attachments/v1/objects`（共 33,760,136 字节）。扫描其他 39 个会话日志（中央 36、Hive 2、Desktop 1）无失败；唯一共享者是同工作区的归档会话 `session-3ea3…`，它引用其中 19 个。因此 19 个共享附件保留中央库，124 个独占附件迁移。
+- 工具隔离 smoke test：在临时 DSH_HOME 中复制真实 20,341,515 字节日志和 33 张附件（其中 19 张与归档会话共享），跑完整 `--offline --apply` 流程。第一次发现 Windows 源附件带只读属性，复制后 `r+` fsync 打开报 EPERM，工具自动回滚且真实数据未受影响；改为复制后 `chmod 0600`，重跑后隔离迁移成功（工作区 33 张、中央保留 19 张、独占 14 张和日志进入备份、staging 已删除）。
+- 实际 dry-run 计划与执行：使用 [tools/migrate-session.mjs](../tools/migrate-session.mjs) 默认在线模式。dry-run 显示 2 个日志、143 个附件、19 个共享、124 个独占、39 个其他日志全部扫描成功。`--apply` 先把副本写入 `~/.dsh/workspace-sync/migrations/2027-01-01T08-01-31-005Z/staging` 并用官方 JSONL 后端验证；等插件状态在准备之后再次更新并确认目标仍非 live，再把 2 个中央日志和 124 个附件移入同一迁移目录的 `central` 备份，随后安装工作区副本。最终 manifest 状态 `applied`，staging 已删除。
+- 迁移结果：工作区 `.dsh\sessions` 有 2 个官方日志；`.dsh\attachments\v1\objects` 有 143 个附件对象（33,760,136 字节）。中央官方后端 `list` 从 38 降至 36，中央日志文件从 37 降至 35，中央附件对象从 433 降至 309。共享的 19 个附件仍在中央，同时目标工作区也保留迁移会话需要的副本。
+- 独立验证：工作区 JSONL 后端 `list()` 返回 2 个会话，两者 `formatStatus=current`；`open(..., 'read')` 成功并分别读回 17,698 和 46,105 个事件；两个工作区日志的 SHA-256 与备份中的原日志一致；143 个工作区附件的内容 SHA-256 全部与文件名中的摘要一致。中央后端仍列出该工作区保留的 3 个中央会话。
+- 插件自动挂载：迁移后未重启和未重载插件，约 9 秒内 `status.json` 中目标工作区变为 `mounted=true`，`mountedStores` 出现该工作区 root 且 `knownSessions=2`，`visibleSessions=5`（2 个工作区会话 + 3 个保留中央的会话），`router.errors=0`。`liveSessions` 仍为当前会话和两个 Hive 会话，目标从未被激活。
+- 最终重载：升级到 0.3.0 后通过 `plugin_manager` 重新启用 `include:workspace-sync`，状态报告 `version=0.3.0`、`router.installed=true`、`router.errors=0`；插件日志显示已挂载 3 个工作区会话存储，目标工作区仍为 `mounted=true`、`knownSessions=2`、`visibleSessions=5`，`liveSessions` 仍不包含两个迁移目标。
+- 未在桌面 UI 中实际点开这两个迁移后的会话，以免把 cold 会话转为 live；UI 打开验证留给实际使用。服务层官方后端打开、哈希校验、插件挂载计数已完成。该工作区的 3 个未迁移会话仍使用中央存储。
+- 当前全套测试 **25 项通过**：core 7、repair 3、remap 4、migration 5、runtime 3、integration 3。迁移备份保留在 `~/.dsh/workspace-sync/migrations/2027-01-01T08-01-31-005Z`；确认无误后可自行清理。

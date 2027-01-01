@@ -1,6 +1,6 @@
 # DSH 会话运行期文件审计
 
-审计对象：DSH Desktop `0.4.0-rc.2`（Windows，`desktop` profile），以及本插件 `dsh-workspace-sync@0.2.0`。
+审计对象：DSH Desktop `0.4.0-rc.2`（Windows，`desktop` profile），以及本插件 `dsh-workspace-sync@0.3.0`（相比 `0.2.0` 增加显式迁移工具和 `liveSessions` 诊断，运行期文件布局未变）。
 
 判断标准：
 
@@ -8,7 +8,7 @@
 - **机器级配置/安装**：凭据、profile、插件、运行时安装，留在用户目录。
 - **跨会话共享、可重建的机器缓存**：搜索引擎索引、投影检查点等，留在 `%USERPROFILE%\.dsh`；它们不是某一个会话的数据，重建即可。
 - **只在调用期间存在、由官方代码立即删除的临时文件**：留在操作系统临时目录。
-- **旧的中心存储会话**：日志和附件原本在 `%USERPROFILE%\.dsh`，本插件不迁移；其后续运行期文件仍按官方旧位置落盘，不把同一个会话拆到两个地方。
+- **旧的中心存储会话**：日志和附件原本在 `%USERPROFILE%\.dsh`，插件不会自动迁移；未通过迁移工具显式迁移的会话，其后续运行期文件仍按官方旧位置落盘，不把同一个会话拆到两个地方。迁移后的会话按工作区会话处理。
 
 ## 1. 工作区会话：全部进入 `<工作区>\.dsh`
 
@@ -52,7 +52,7 @@
 - `profiles\desktop\`：profile、插件安装（包括本插件）与插件管理日志；每台电脑的全局安装。
 - `dsh-runtimes\`：安装的运行时/引擎。
 - `.credentials.yaml`、`.anonymous-user-id`：登录与遥测标识，绝不应进入同步工作区。
-- `workspace-sync\`：本插件自己的 `status.json`、`plugin.log` 与离线修复备份。它们是机器诊断数据，不是会话运行内容。离线修复的原始日志备份仍在 `workspace-sync\repairs\`，需要回滚时使用。
+- `workspace-sync\`：本插件自己的 `status.json`、`plugin.log`、离线修复备份与显式迁移备份；它们是机器诊断/恢复数据，不是会话运行内容。离线修复的原始日志备份在 `workspace-sync\repairs\`，`tools/migrate-session.mjs` 的源文件备份在 `workspace-sync\migrations\<时间戳>\central\`，需要回滚时使用。
 
 ## 3. 操作系统临时目录
 

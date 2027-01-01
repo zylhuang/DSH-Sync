@@ -56,8 +56,11 @@
 - `lib/attachments.js`：附件原生存储路由。按工作区挂载独立的官方 LocalAttachmentStore 实例，写入前选择目标库，读取时直接定位所属库。
 - `lib/runtime.js`：工具 spill 与子进程完整输出的工作区路由。复用官方 `dsh-spill-local` 写入器，并在同步 `spawn()` 期间为官方 `dsh-subprocess-local` 选择该会话的 spill 目录。
 - `lib/office.js`：把官方 OfficeKit 的 `outputs` 路由为每工作区一个官方 `OutputStore`，保留官方保留期、字节预算、会话释放与卸载清理语义。
+- `lib/migration.js`：迁移的纯函数辅助（会话树选择、附件引用识别与共享/独占划分）。
 - `lib/input.js`：模块装载、日志、状态文件等辅助。
 - `index.js`：Cordis 插件入口，等待所有依赖就绪后初始化并安装清理函数。
+- `tools/migrate-session.mjs`：显式迁移旧中心会话到工作区存储的工具（默认 dry-run）。
+- `tools/repair-session.mjs`：已知 false-interrupted-closer 损坏的离线修复工具（默认 dry-run）。
 
 ### 3.1 工作区级会话存储
 
@@ -171,12 +174,20 @@ DSH 官方还有三个按会话自动写文件的运行期组件，插件在它�
 
 这些文件属于工作区会话的运行内容，因此随 `.dsh` 同步；工作区 spill 不自动删除，避免删掉会话历史仍引用的完整输出。跨所有工作区共享的 `cache/session-search`、`storages/session_projcache` 与账号级 `llm-deepseek/files-v3.json` 仍是机器本地/全局缓存，保持在用户目录。
 
+### 3.7 旧中心会话的显式迁移
+
+`tools/migrate-session.mjs --workspace <W> --session <id>... [--apply]` 用于把指定中心会话迁入工作区 `.dsh`。默认 dry-run；在线模式从 `status.json` 的 `liveSessions` 读取当前活跃会话，发现目标已 live 或状态过期就拒绝执行。也可以 `--offline`，但使用前必须确认 DSH 已完全退出。
+
+迁移范围是选定会话及其已存在的后代子会话。工具先扫描这些日志的附件引用，并扫描其他所有中央/工作区会话日志判断共享关系：被其他会话引用的集中附件保留在中央库，同时在目标工作区保存迁移会话需要的副本；独占附件才从中央库移走。目标工作区始终得到全部被迁移会话引用的附件副本。
+
+执行时先在 `~/.dsh/workspace-sync/migrations/<timestamp>/staging` 写副本并验证；在真正移动源文件前，要求插件状态在准备工作**之后**有新写入并再次确认所有目标会话仍非 live。随后把中央日志和独占附件移入同一迁移目录的 `central` 作为回滚备份，安装 staging 文件到工作区，再用官方 JSONL 后端打开最终位置并复核附件内容哈希。失败时尽力把已移动源文件还原并删除已安装目标；成功时删除 staging，保留 `central` 与 `manifest.json`。迁移不会改写事件或附件引用，也不会迁移全局搜索/投影缓存或历史中已不存在的临时 spill/Office 文件。
+
 ## 4. 安全、恢复与限制
 
 - 只在官方持久化服务确认为 `SessionPersistence` + JSONL 实现时安装路由；类身份不符则不修改任何服务方法并记录错误。
 - 安装/卸载通过 own-property patch + delete 恢复；额外后端挂载在 root scope，避免热重载中断正在写的 handle。
 - 工作区日志/附件根不可写时：新会话可回退 central 并记警告；附件挂载/写入在工作区失败时，默认回退 central 并告警（`fallbackToCentral: false` 可改为直接报错）。
-- 旧集中会话不自动迁移。需要把旧会话同步到其他电脑时，应单独做离线迁移（本版本不执行）。
+- 旧集中会话不自动迁移。需要迁移指定会话时使用 `tools/migrate-session.mjs`；它检查 live 状态、准备回滚备份并保留共享附件。
 - 不并发运行是使用前提；内容寻址附件相同字节无冲突，但同一个追加式会话日志不能由两台电脑同时写。
 - 切换电脑前必须完全退出源端 DSH 并等待同步完成。若源端仍在运行，SeaFile 可能把半途日志送到另一台；在另一台恢复会写入崩溃恢复收尾事件，而源进程继续写入迟到结果，形成 `interrupted` 收尾插在继续执行的 turn 中间的损坏事件流。这类源端日志结构损坏需用仓库的 `tools/repair-session.mjs` 在双端停机后离线修复；它不改写路径，也不是路径重映射能造成的。
 - 相同 DSH 版本（0.4.0-rc.2）与相同插件版本部署在每台电脑；凭据、模型设置、插件配置、UI 缓存、跨工作区的搜索索引与投影缓存不随工作区同步。
@@ -192,5 +203,6 @@ DSH 官方还有三个按会话自动写文件的运行期组件，插件在它�
 2. 路由/文件测试：模拟两个不同绝对路径的“A 电脑/ B 电脑”工作区目录，使用官方 JSONL 格式复制会话；验证 B 能读到 A header、按 id 打开、继续追加、列表包含，且 B 本地 cwd 由映射得到。
 3. 附件测试：通过官方附件库实例写入文件/图片/流，验证对象只出现在工作区且 `DSH_HOME/attachments` 不生成对象；在另一台模拟电脑的干净 DSH_HOME 下直接读取工作区对象并验证，确认读取后仍不生成任何集中附件副本。
 4. 运行期文件测试：使用官方 `LocalSpillStore`、`LocalSubprocessRuntime`、`LocalAttachmentStore`、`OfficeKit` 实例，验证工作区会话的 spill、完整子进程输出、请求图片缓存与 Office 输出进入工作区 `.dsh`；旧中心会话继续走原位置，恢复后官方原型方法保持不变。
-5. 安装到本机 desktop profile，用 `plugin_manager` 确认 `application: applied` 和 entry active；通过状态文件确认各工作区 backend 挂载、会话挂接，以及 `runtime`、`officeOutputs` 路由补丁已安装且计数正常。
-6. 在本机创建测试会话与附件，确认新文件实际出现在 `Desktop/.dsh`（或测试工作区）；验证旧 central 会话仍可见。
+5. 迁移测试：在隔离 DSH_HOME 中用真实会话日志和附件做端到端迁移，核对日志哈希、事件数、附件共享/独占计数与备份；再对实际目标工作区做 dry-run、迁移和官方后端验证。
+6. 安装到本机 desktop profile，用 `plugin_manager` 确认 `application: applied` 和 entry active；通过状态文件确认各工作区 backend 挂载、会话挂接，以及 `runtime`、`officeOutputs` 路由补丁已安装且计数正常。
+7. 在本机创建测试会话与附件，确认新文件实际出现在 `Desktop/.dsh`（或测试工作区）；验证旧 central 会话仍可见。

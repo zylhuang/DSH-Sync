@@ -10,6 +10,7 @@ DSH `0.4.0-rc.2` 的 Host-only 插件：把**原生会话日志**、**会话引�
 - B 电脑自动发现同步来的会话，并挂接到 B 本机同名/对应的工作区。
 - B 电脑打开 A 的会话时，使用官方工作目录接口把有效 cwd 切换到 B 本机目录，不改会话头与历史。
 - 原有 `~/.dsh/sessions` 下的历史会话继续可读、可续写；工作区之外的会话仍走官方集中存储。
+- 旧的中心会话不会自动搬动；可用显式的迁移工具按会话迁移到工作区 `.dsh`，工具会检查活跃会话、备份原文件并保留被其他会话共享的附件。
 
 ## 安装
 
@@ -60,12 +61,39 @@ DSH `0.4.0-rc.2` 的 Host-only 插件：把**原生会话日志**、**会话引�
 
 旧的中心存储会话仍保持官方旧位置：日志与会话附件在 `%USERPROFILE%\.dsh`，无法明确归属工作区的会话，其运行期文件回退到官方默认位置。凭据、profile、运行时安装，以及一个 Host 内跨所有工作区共享、可重建的搜索索引（`cache\session-search`）和投影检查点（`storages\session_projcache`）不会放进同步工作区。完整审计、每个目录的产生方与保留策略见 [docs/RUNTIME-FILES.md](docs/RUNTIME-FILES.md)。
 
+## 迁移旧会话到工作区存储
+
+本插件不会自动迁移旧的中心会话，但提供显式迁移工具。先 dry-run 查看计划（默认不改文件）：
+
+```powershell
+$env:ELECTRON_RUN_AS_NODE = '1'
+& "$env:DSH_NODE_EXECUTABLE" .\tools\migrate-session.mjs `
+  --workspace "<工作区的绝对路径>" `
+  --session "<session-id>" --session "<另一个 session-id>"
+```
+
+确认计划无误后加 `--apply` 执行：
+
+```powershell
+& "$env:DSH_NODE_EXECUTABLE" .\tools\migrate-session.mjs `
+  --workspace "<工作区的绝对路径>" `
+  --session "<session-id>" --session "<另一个 session-id>" --apply
+```
+
+- 默认在线模式从 `workspace-sync` 的 `status.json` 读取实时 `liveSessions`，目标会话只要在 DSH 中处于打开/激活状态就拒绝迁移；DSH 已完全退出时才用 `--offline`（使用前必须确认没有 DSH 正在运行）。
+- 迁移会把会话日志及它们引用的附件对象复制到该工作区的 `.dsh\sessions` 和 `.dsh\attachments\v1`。仍被其他会话引用的集中附件保留在集中库，同时在迁移工作区保留一份；只被这些会话引用的集中附件在迁移成功后移入本机备份。
+- 目标会话的后代会话日志会一并迁移。会话日志的事件内容、seq、cwd 和附件引用不会被改写。
+- 工具先在 `~/.dsh/workspace-sync/migrations/<时间戳>/staging` 写入副本，用官方 JSONL 后端验证后，再把原始日志和独占附件移入同一迁移目录的 `central` 下作为回滚备份，最后安装到工作区。备份会一直保留，确认迁移结果后可自行清理。
+- 成功后插件会在下一次扫描中自动挂载新的工作区存储；如果侧栏没有立即刷新，刷新页面或重启 DSH 即可。
+- 全局的投影检查点、搜索索引仍由 DSH 在本机继续使用/重建；历史消息里已经不存在的老临时 spill/Office 文件不会被迁移。迁移后新产生的运行期文件按当前版本进入工作区 `.dsh`。
+- 无法扫描全部其他会话日志时，可加 `--keep-central-attachments`：日志仍迁移、附件仍复制到工作区，但集中库中的附件全部保留，不删除任何集中附件。
+
 ## 诊断与恢复
 
-- 本机状态：`~/.dsh/workspace-sync/status.json`，包含已挂载工作区、根目录、`visibleSessions`（DSH 运行时实际可见的成员数）、挂接/补索引计数、最近 `list` 耗时，以及 `attachments`、`runtime`、`officeOutputs` 各自的路由、回退计数和最近错误。
+- 本机状态：`~/.dsh/workspace-sync/status.json`，包含已挂载工作区、根目录、`visibleSessions`（DSH 运行时实际可见的成员数）、`liveSessions`（当前 Host 中活跃的会话 ID）、挂接/补索引计数、最近 `list` 耗时，以及 `attachments`、`runtime`、`officeOutputs` 各自的路由、回退计数和最近错误。
 - 本机日志：`~/.dsh/workspace-sync/plugin.log`。
 - 停用插件后新会话回到官方集中存储；已经写入工作区的文件不会被删除，但需重新启用插件才能在 DSH 中继续列出它们。
-- 不要手动移动正在写入的会话日志。迁移旧会话请先退出 DSH，并另行备份。
+- 不要手动移动正在写入的会话日志。旧会话请使用上面的迁移工具；它会检查活跃会话并备份源文件。
 
 ### 修复“false interrupted closer”损坏日志
 
@@ -92,7 +120,7 @@ $env:ELECTRON_RUN_AS_NODE = '1'
 
 ## 限制
 
-只重映射工作区主目录及可对应的子目录；历史文本中的旧绝对路径不会改写。工作区归档/置顶等本地显示状态不跨机同步。旧集中历史及其附件、运行期文件不自动迁移；跨工作区共享的搜索/投影缓存仍留在本机用户目录。详细行为与架构见 [docs/DESIGN.md](docs/DESIGN.md)，运行期文件审计见 [docs/RUNTIME-FILES.md](docs/RUNTIME-FILES.md)，测试覆盖与未验证项见 [docs/VERIFICATION.md](docs/VERIFICATION.md)。
+只重映射工作区主目录及可对应的子目录；历史文本中的旧绝对路径不会改写。工作区归档/置顶等本地显示状态不跨机同步。旧集中历史及其附件、运行期文件不自动迁移，可用 `tools/migrate-session.mjs` 按会话显式迁移；跨工作区共享的搜索/投影缓存仍留在本机用户目录。详细行为与架构见 [docs/DESIGN.md](docs/DESIGN.md)，运行期文件审计见 [docs/RUNTIME-FILES.md](docs/RUNTIME-FILES.md)，测试覆盖与未验证项见 [docs/VERIFICATION.md](docs/VERIFICATION.md)。
 
 ## 开发与测试
 
